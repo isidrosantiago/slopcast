@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Slopcast Studio</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <aside id="side">
+    <header class="brand">Slopcast Studio</header>
+    <button id="new" class="primary wide">+ New station</button>
+    <ul id="stations"></ul>
+    <footer id="where">
+      <div class="label">Mods folder</div>
+      <div id="mods-path" class="path">…</div>
+      <button id="change-mods" class="link">Change…</button>
+    </footer>
+  </aside>
+
+  <main id="main">
+    <div id="game-banner" class="banner" hidden>The game is running: it reads stations only when it starts, so restart it to hear your changes.</div>
+
+    <section id="empty" class="empty">
+      <h1>Your radio stations</h1>
+      <p>Make a station with its own logo and songs. It shows up in the game's station menu the next time the game starts.</p>
+      <button id="new-2" class="primary">+ New station</button>
+    </section>
+
+    <section id="editor" hidden>
+      <div class="head">
+        <label class="logo" id="logo-drop" title="Choose a logo (PNG, JPG or WebP)">
+          <img id="logo-img" alt="">
+          <span id="logo-hint">Choose a logo</span>
+          <input id="logo-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
+        </label>
+        <div class="fields">
+          <label class="field">Station name
+            <input id="name" maxlength="40" placeholder="My Station" autocomplete="off">
+          </label>
+          <label class="check"><input id="shuffle" type="checkbox"> Shuffle the songs</label>
+          <div id="problems" class="problems" hidden></div>
+        </div>
+      </div>
+
+      <div class="songs-bar">
+        <h2>Songs <span id="song-count" class="muted"></span></h2>
+        <label class="button">+ Add songs
+          <input id="add-songs" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.ogg,.opus,.flac,.wav" hidden>
+        </label>
+      </div>
+      <div id="drop-hint" class="drop-hint">Drop audio files here, or use "Add songs" (MP3, M4A, OGG, FLAC or WAV).</div>
+      <table id="songs">
+        <thead><tr><th>#</th><th>Title</th><th>Artist</th><th>Length</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+
+      <div class="actions">
+        <button id="delete" class="danger">Delete station</button>
+        <span id="status" class="muted"></span>
+        <button id="save" class="primary">Save station</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="modal" class="modal" hidden>
+    <div class="box">
+      <p id="modal-text"></p>
+      <div class="row">
+        <button id="modal-no">Cancel</button>
+        <button id="modal-yes" class="danger">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

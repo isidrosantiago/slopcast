@@ -1,0 +1,197 @@
+// What the browser engine does for Slopcast Studio: song tags, decoding any
+// audio format it knows to PCM, loudness, WAV files, and the logo.
+
+/** The rate songs are saved at. */
+export const RATE = 44100;
+/** Loudness the songs are brought to (RMS, dBFS), and the most any song is changed. */
+const TARGET_DB = -10;
+const MAX_GAIN_DB = 12;
+
+// ---------------------------------------------------------------- tags
+
+const latin1 = new TextDecoder("latin1");
+const utf8 = new TextDecoder("utf-8");
+
+/** Title and artist from a file's tags, else from its name ("Artist - Title"). */
+export function readTags(bytes, fileName) {
+  const b = new Uint8Array(bytes);
+  let tags = {};
+  try {
+    if (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) tags = id3(b);
+    else if (ascii(b, 0, 4) === "fLaC") tags = flac(b);
+    else if (ascii(b, 0, 4) === "OggS") tags = ogg(b);
+    else if (ascii(b, 4, 8) === "ftyp") tags = mp4(b);
+  } catch {
+    tags = {};
+  }
+  const fromName = nameTags(fileName);
+  return { title: clean(tags.title) || fromName.title, artist: clean(tags.artist) || fromName.artist };
+}
+
+function ascii(b, from, to) {
+  return latin1.decode(b.subarray(from, to));
+}
+
+function clean(s) {
+  return (s || "").replace(/\0/g, "").trim();
+}
+
+/** "01 - Artist - Title.mp3" -> artist, title. */
+export function nameTags(fileName) {
+  let stem = fileName.replace(/\.[^.]+$/, "").replace(/_/g, " ").trim();
+  stem = stem.replace(/^\d{1,3}\s*[-.)]?\s+/, "");
+  const parts = stem.split(" - ");
+  if (parts.length >= 2) return { artist: parts[0].trim(), title: parts.slice(1).join(" - ").trim() };
+  return { artist: "", title: stem };
+}
+
+function id3(b) {
+  const major = b[3];
+  const syncsafe = (i) => (b[i] << 21) | (b[i + 1] << 14) | (b[i + 2] << 7) | b[i + 3];
+  const end = 10 + syncsafe(6);
+  const out = {};
+  let at = 10;
+  if (b[5] & 0x40) at += major === 4 ? syncsafe(10) : 4 + ((b[10] << 24) | (b[11] << 16) | (b[12] << 8) | b[13]);
+  while (at + 10 < end && b[at] !== 0) {
+    const id = ascii(b, at, at + 4);
+    const size = major === 4 ? syncsafe(at + 4) : (b[at + 4] << 24) | (b[at + 5] << 16) | (b[at + 6] << 8) | b[at + 7];
+    if (size <= 0 || at + 10 + size > b.length) break;
+    const data = b.subarray(at + 10, at + 10 + size);
+    if (id === "TIT2") out.title = id3Text(data);
+    if (id === "TPE1") out.artist = id3Text(data);
+    at += 10 + size;
+  }
+  return out;
+}
+
+function id3Text(d) {
+  const enc = d[0], body = d.subarray(1);
+  if (enc === 0) return latin1.decode(body);
+  if (enc === 3) return utf8.decode(body);
+  if (enc === 2) return new TextDecoder("utf-16be").decode(body);
+  const le = body[0] === 0xff && body[1] === 0xfe;
+  return new TextDecoder(le ? "utf-16le" : "utf-16be").decode(body.subarray(2));
+}
+
+/** Vorbis comments (FLAC, Ogg Vorbis, Opus): "TITLE=...", "ARTIST=...". */
+function comments(b, at) {
+  const dv = new DataView(b.buffer, b.byteOffset);
+  const vendor = dv.getUint32(at, true);
+  at += 4 + vendor;
+  const n = dv.getUint32(at, true);
+  at += 4;
+  const out = {};
+  for (let i = 0; i < n && at + 4 <= b.length; i++) {
+    const len = dv.getUint32(at, true);
+    const text = utf8.decode(b.subarray(at + 4, at + 4 + len));
+    at += 4 + len;
+    const eq = text.indexOf("=");
+    const key = text.slice(0, eq).toUpperCase(), value = text.slice(eq + 1);
+    if (key === "TITLE" && !out.title) out.title = value;
+    if (key === "ARTIST" && !out.artist) out.artist = value;
+  }
+  return out;
+}
+
+function flac(b) {
+  let at = 4;
+  for (;;) {
+    const last = b[at] & 0x80, type = b[at] & 0x7f;
+    const len = (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3];
+    if (type === 4) return comments(b, at + 4);
+    if (last || at + 4 + len >= b.length) return {};
+    at += 4 + len;
+  }
+}
+
+function ogg(b) {
+  const head = b.subarray(0, Math.min(b.length, 1 << 16));
+  for (const [sig, skip] of [["\x03vorbis", 7], ["OpusTags", 8]]) {
+    const i = latin1.decode(head).indexOf(sig);
+    if (i >= 0) return comments(b, i + skip);
+  }
+  return {};
+}
+
+function mp4(b) {
+  const text = latin1.decode(b.subarray(0, Math.min(b.length, 4 << 20)));
+  const atom = (name) => {
+    const i = text.indexOf(name);
+    if (i < 0 || text.slice(i + 8, i + 12) !== "data") return "";
+    const size = new DataView(b.buffer, b.byteOffset).getUint32(i + 4);
+    return utf8.decode(b.subarray(i + 20, i + 4 + size));
+  };
+  return { title: atom("\xa9nam"), artist: atom("\xa9ART") };
+}
+
+// --------------------------------------------------------------- audio
+
+/** The file's audio, at RATE (the browser decodes MP3, AAC, Ogg, FLAC, WAV). */
+export async function decode(bytes) {
+  const ctx = new OfflineAudioContext(2, 1, RATE);
+  return await ctx.decodeAudioData(bytes.slice(0));
+}
+
+/** The gain (dB) that brings `audio` to the target loudness without clipping. */
+export function loudnessGain(audio) {
+  let sum = 0, count = 0, peak = 0;
+  const step = 4;
+  for (let c = 0; c < audio.numberOfChannels; c++) {
+    const d = audio.getChannelData(c);
+    for (let i = 0; i < d.length; i += step) {
+      const v = d[i];
+      sum += v * v;
+      count++;
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
+    }
+  }
+  if (!count || sum === 0) return 0;
+  const rmsDb = 10 * Math.log10(sum / count);
+  let gain = Math.max(-MAX_GAIN_DB, Math.min(MAX_GAIN_DB, TARGET_DB - rmsDb));
+  if (peak > 0) gain = Math.min(gain, -20 * Math.log10(peak));
+  return Math.round(gain * 10) / 10;
+}
+
+/** `audio` as a 16-bit stereo WAV file. */
+export function wav(audio) {
+  const frames = audio.length, channels = 2;
+  const left = audio.getChannelData(0);
+  const right = audio.numberOfChannels > 1 ? audio.getChannelData(1) : left;
+  const data = frames * channels * 2;
+  const out = new ArrayBuffer(44 + data);
+  const v = new DataView(out);
+  const str = (at, s) => [...s].forEach((ch, i) => v.setUint8(at + i, ch.charCodeAt(0)));
+  str(0, "RIFF"); v.setUint32(4, 36 + data, true); str(8, "WAVE");
+  str(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, channels, true);
+  v.setUint32(24, audio.sampleRate, true); v.setUint32(28, audio.sampleRate * channels * 2, true);
+  v.setUint16(32, channels * 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, data, true);
+  const pcm = new Int16Array(out, 44);
+  for (let i = 0; i < frames; i++) {
+    pcm[i * 2] = Math.max(-1, Math.min(1, left[i])) * 32767;
+    pcm[i * 2 + 1] = Math.max(-1, Math.min(1, right[i])) * 32767;
+  }
+  return new Uint8Array(out);
+}
+
+// ---------------------------------------------------------------- logo
+
+/** The image file cropped to its centre square and scaled to 256 x 256, as PNG bytes and a preview URL. */
+export async function logo(file) {
+  const img = await createImageBitmap(file);
+  const side = Math.min(img.width, img.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 256;
+  const g = canvas.getContext("2d");
+  g.imageSmoothingQuality = "high";
+  g.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 256, 256);
+  const blob = await new Promise((ok) => canvas.toBlob(ok, "image/png"));
+  return { bytes: new Uint8Array(await blob.arrayBuffer()), url: canvas.toDataURL("image/png") };
+}
+
+/** Seconds as m:ss. */
+export function clock(seconds) {
+  const s = Math.round(seconds || 0);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}

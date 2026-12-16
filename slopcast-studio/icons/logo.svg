@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><style>@font-face{font-family:A;src:url(../ui/fonts/archivo-latin.woff2)}</style>
+<rect width="256" height="256" fill="#0c1118"/>
+<g transform="translate(128 14) scale(.9) translate(-128 3.5)"><path d="M78.81 67.26A58 58 0 0 1 106.27 44.22" stroke="#9ee250" stroke-width="9" stroke-linecap="round" fill="none"/>
+<path d="M149.73 44.22A58 58 0 0 1 177.19 67.26" stroke="#9ee250" stroke-width="9" stroke-linecap="round" fill="none"/>
+<path d="M66.65 56.62A74 74 0 0 1 97.90 30.40" stroke="#9ee250" stroke-width="9" stroke-linecap="round" fill="none"/>
+<path d="M158.10 30.40A74 74 0 0 1 189.35 56.62" stroke="#9ee250" stroke-width="9" stroke-linecap="round" fill="none"/>
+<path d="M55.19 45.10A90 90 0 0 1 88.55 17.11" stroke="#9ee250" stroke-width="9" stroke-linecap="round" fill="none"/>
+<path d="M167.45 17.11A90 90 0 0 1 200.81 45.10" stroke="#9ee250" stroke-width="9" stroke-linecap="round" fill="none"/>
+<path d="M88 98A40 40 0 0 1 168 98L168 142.0A8.0 8.0 0 0 1 152 142.0L152 141C152 132 144 132 144 141L144 180.0A8.0 8.0 0 0 1 128 180.0L128 141C128 132 121 132 121 141L121 159.0A7.0 7.0 0 0 1 107 159.0L107 141C107 132 100 132 100 141L100 142.0A6.0 6.0 0 0 1 88 142.0Z" fill="#9ee250"/>
+<clipPath id="h"><path d="M88 98A40 40 0 0 1 168 98L168 142.0A8.0 8.0 0 0 1 152 142.0L152 141C152 132 144 132 144 141L144 180.0A8.0 8.0 0 0 1 128 180.0L128 141C128 132 121 132 121 141L121 159.0A7.0 7.0 0 0 1 107 159.0L107 141C107 132 100 132 100 141L100 142.0A6.0 6.0 0 0 1 88 142.0Z"/></clipPath>
+<g clip-path="url(#h)"><ellipse cx="174" cy="118" rx="22" ry="80" fill="#6fae2c" opacity=".55"/></g>
+<circle cx="116" cy="74" r="3.6" fill="#0c1118"/>
+<circle cx="128" cy="74" r="3.6" fill="#0c1118"/>
+<circle cx="140" cy="74" r="3.6" fill="#0c1118"/>
+<circle cx="104" cy="86" r="3.6" fill="#0c1118"/>
+<circle cx="116" cy="86" r="3.6" fill="#0c1118"/>
+<circle cx="128" cy="86" r="3.6" fill="#0c1118"/>
+<circle cx="140" cy="86" r="3.6" fill="#0c1118"/>
+<circle cx="152" cy="86" r="3.6" fill="#0c1118"/>
+<circle cx="104" cy="98" r="3.6" fill="#0c1118"/>
+<circle cx="116" cy="98" r="3.6" fill="#0c1118"/>
+<circle cx="128" cy="98" r="3.6" fill="#0c1118"/>
+<circle cx="140" cy="98" r="3.6" fill="#0c1118"/>
+<circle cx="152" cy="98" r="3.6" fill="#0c1118"/>
+<circle cx="104" cy="110" r="3.6" fill="#0c1118"/>
+<circle cx="116" cy="110" r="3.6" fill="#0c1118"/>
+<circle cx="128" cy="110" r="3.6" fill="#0c1118"/>
+<circle cx="140" cy="110" r="3.6" fill="#0c1118"/>
+<circle cx="152" cy="110" r="3.6" fill="#0c1118"/>
+<path d="M94.71 87.18A35 35 0 0 1 110.50 67.69" stroke="#d9f7b4" stroke-width="4.5" stroke-linecap="round" fill="none" opacity=".85"/>
+<path d="M133 144L133 168" stroke="#d9f7b4" stroke-width="3.5" stroke-linecap="round" opacity=".6"/></g>
+<text x="128" y="236" text-anchor="middle" font-family="A" font-weight="900" font-size="38" letter-spacing="-.5" fill="#9ee250">SLOPCAST</text>
+</svg>

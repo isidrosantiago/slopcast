@@ -1,0 +1,23 @@
+[package]
+name = "slopcast-studio"
+description = "Slopcast Studio: creates station packs for the Slopcast radio mod (crates/radiopack) in the launcher's mods folder."
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Its own workspace, as launcher/: Tauri stays out of the mod's builds.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+radiopack = { path = "../crates/radiopack" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["custom-protocol"] }
+tauri-plugin-dialog = "2"
+
+[profile.release]
+strip = true
