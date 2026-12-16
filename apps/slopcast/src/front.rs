@@ -1,0 +1,118 @@
+//! The DLL's start: settings, log, the title, the addresses, the hook.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Called from `DllMain`: the settings go into the environment now (the
+/// mod's files read their switches there), the rest on a thread of its own.
+pub fn attach(module: usize) {
+    // One copy per process: a second (as slopcast.asi and as xinput1_4.dll
+    // both) stays a plain XInput forwarder.
+    let name: Vec<u16> = format!("Local\\slopcast-{}", std::process::id()).encode_utf16().chain(Some(0)).collect();
+    // SAFETY: a named mutex of our own, kept for the process's life.
+    let first = unsafe {
+        let m = windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        !m.is_null() && windows_sys::Win32::Foundation::GetLastError() != windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS
+    };
+    if !first {
+        return;
+    }
+    let dir = dll_dir(module).unwrap_or_else(|| PathBuf::from("."));
+    apply_settings(&dir);
+    let _ = std::thread::Builder::new().name("slopcast".into()).spawn(move || run(&dir));
+}
+
+fn dll_dir(module: usize) -> Option<PathBuf> {
+    crate::title::image_path(module).and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+/// `slopcast.ini` beside the DLL: `NAME=value` lines for the mod's
+/// switches (`LARP_*`, `SLOPCAST_*`; `#` starts a comment). A name already
+/// set in the environment keeps its value.
+fn apply_settings(dir: &Path) {
+    // The DLL's own folder, for the radio player's files (radioplay.rs).
+    let mut pairs: Vec<(String, String)> = vec![("SLOPCAST_DLL_DIR".to_owned(), dir.to_string_lossy().into_owned())];
+    if let Ok(text) = std::fs::read_to_string(dir.join("slopcast.ini")) {
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if let Some((k, v)) = line.split_once('=') {
+                let k = k.trim();
+                if k.starts_with("LARP_") || k.starts_with("SLOPCAST_") {
+                    pairs.retain(|(n, _)| n != k);
+                    pairs.push((k.to_owned(), v.trim().to_owned()));
+                }
+            }
+        }
+    }
+    for (k, v) in pairs {
+        if std::env::var_os(&k).is_none() {
+            // SAFETY: in DllMain, while the loader loads its mods on its main
+            // thread and before it starts the title's threads.
+            unsafe { std::env::set_var(k, v) };
+        }
+    }
+}
+
+/// Where the log, the per-save files and the panel dumps go: the loader's
+/// data folder when the environment names one (`LARP_DATA_DIR`: per test
+/// run in our harness), else the DLL's own folder.
+fn home(dir: &Path) -> PathBuf {
+    std::env::var_os("LARP_DATA_DIR").map_or_else(|| dir.to_path_buf(), PathBuf::from)
+}
+
+fn init_log(dir: &Path) {
+    let path = std::env::var_os("SLOPCAST_LOG").map_or_else(|| home(dir).join("slopcast.log"), PathBuf::from);
+    if let Ok(file) = std::fs::File::create(&path) {
+        let _ = tracing_subscriber::fmt().with_writer(std::sync::Mutex::new(file)).with_ansi(false).with_target(true).try_init();
+    }
+}
+
+fn run(dir: &Path) {
+    init_log(dir);
+    tracing::info!("slopcast {}: loaded", env!("CARGO_PKG_VERSION"));
+    if !crate::radio::wanted() && !crate::radioprobe::wanted() {
+        tracing::info!("slopcast: off: no station pack in radio\\ and no SLOPCAST_SLOT or SLOPCAST_PROBE");
+        return;
+    }
+    let started = Instant::now();
+    let base = loop {
+        if let Some(b) = crate::title::find() {
+            break b;
+        }
+        if started.elapsed() > Duration::from_secs(600) {
+            tracing::warn!("slopcast: no title image appeared in 10 minutes: off");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let file = crate::title::image_path(base);
+    tracing::info!("slopcast: the title is at {base:#x} after {} ms ({})", started.elapsed().as_millis(), file.as_deref().map_or("no file".into(), |f| f.display().to_string()));
+    crate::addr::set_tick(dll_tick);
+    if let Err(e) = crate::addr::init(base, file.as_deref(), true) {
+        tracing::warn!("slopcast: off: {e}");
+        return;
+    }
+    if let Ok(d) = std::env::var("SLOPCAST_PANEL_DUMP") {
+        crate::overlay::dump_to(home(dir).join(d));
+    }
+    if crate::radio::wanted() {
+        crate::radio::start(base, &home(dir));
+    }
+    if crate::radioprobe::wanted() {
+        crate::radioprobe::start(base, &home(dir));
+    }
+    if let Err(e) = crate::hook::install(base) {
+        tracing::warn!("slopcast: off: {e}");
+        return;
+    }
+    tracing::info!("slopcast: on after {} ms; {}", started.elapsed().as_millis(), crate::addr::summary());
+}
+
+/// Each call of the hook (a script thread, inside a native call, hook.rs):
+/// the world watch, then the radio's parts.
+fn dll_tick(image: usize, original: usize) {
+    crate::world::tick(image, original);
+    crate::radioslot::tick(image);
+    crate::radiologohook::tick(image);
+    crate::radioengine::tick(image);
+}
