@@ -1,0 +1,369 @@
+//! Our stations' places in the station menu (started by radio.rs): each of
+//! our stations is one of the title's hidden station objects, shown in the
+//! menu with its own name/logo entry. F11 shows or hides them all at once.
+//!
+//! What the runs of 2026-12-16 found (radioprobe.rs, radioargs.rs,
+//! radiowatch.rs and reads of the running title):
+//!
+//! * the title's global at [`OWNER_GLOBAL`] points at the radio owner; its
+//!   first word points into the title's image;
+//! * owner+0x40: pointers to the 141 station objects, count at +0x840;
+//!   each object's +0x360 points at its record: flag byte at +1, id at +8;
+//! * a station is in the menu unless its flag byte has 0x04 (locked) or
+//!   0x10 (hidden); the title counts them into owner+0x964 and rebuilds the
+//!   menu's order by itself when that count changes (run 11: clearing 0x04
+//!   on 914c61b6, then 0x10 on 5a9bf03c, each gave 23 stations, the second
+//!   without a logo);
+//! * owner+8 is the header of the array the menu takes names and logos
+//!   from, by id: pointer, 16-bit count, 16-bit capacity; entries of
+//!   [`ENTRY`] bytes: id, id, 64-bit logo key, 0, 0.
+//!
+//! On: a new array with one more entry per station (the old entries, then
+//! ours: the object's id twice and the station's logo key) is given to the
+//! owner, then each object's 0x10 bit is cleared. Off: the bits are set
+//! again and the old array, count and capacity are given back. The title's
+//! own array is never changed or freed; ours is never freed either (the
+//! title may still be reading it), so each switch on costs one small block.
+//!
+//! With `SLOPCAST_SLOT_AUTO=1` the stations are shown by themselves
+//! [`AUTO_AFTER`] after the world began (trying again every [`AUTO_EVERY`]
+//! while they cannot be), and come back by themselves when the title has
+//! put its own state back (a save loaded: a station hidden again or its own
+//! array given back to the owner). F11 still hides them; auto leaves them
+//! hidden until F11 shows them again.
+//!
+//! The new array must come from the title's own allocator: one of ours
+//! (far above the title's console address range, 0x1_xxxx_xxxx) hid the
+//! station from the menu entirely, the same array in a page of the title's
+//! range showed it with the borrowed logo (run 12). That allocator is the
+//! calling thread's, so F11 only asks; the switch is made on the next tick
+//! of the mod's native hook, on a script thread ([`tick`]).
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::addr::Addr;
+
+/// The title's global that points at the radio owner (resolved: RADIO_OWNER).
+pub(crate) const OWNER_GLOBAL: Addr = Addr(0xab5_cdf8);
+/// The calling thread's allocator, `alloc(alignment, bytes) -> memory`
+/// (crates\larp-game mips.rs `alloc_aligned`), and its first bytes: it
+/// swaps its arguments and jumps on.
+pub(crate) const ALLOC: Addr = Addr(0x4d9_c140);
+const ALLOC_ENTRY: [u8; 9] = [0x48, 0x89, 0xc8, 0x48, 0x89, 0xd1, 0x48, 0x89, 0xc2];
+/// The title's console address range: where its own memory lies.
+const TITLE_LOW: usize = 0x1_0000_0000;
+const TITLE_HIGH: usize = 0x3_0000_0000;
+/// Bytes per entry of the name and logo array.
+const ENTRY: usize = 0x18;
+/// The flag bit that keeps a station out of the menu.
+const HIDDEN: u8 = 0x10;
+
+/// A switch asked for by F11, made on the next tick.
+static REQUEST: AtomicBool = AtomicBool::new(false);
+/// The line the last switch wrote, for the panel.
+static RESULT: Mutex<Option<String>> = Mutex::new(None);
+
+/// How long after the world began auto shows the stations, and how often
+/// it tries again or checks they are still shown.
+const AUTO_AFTER: std::time::Duration = std::time::Duration::from_secs(15);
+const AUTO_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The player hid the stations with F11: auto leaves them hidden.
+static MANUAL_OFF: AtomicBool = AtomicBool::new(false);
+/// When auto last looked.
+static AUTO_LOOKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+/// What switching on changed, to put back.
+struct Applied {
+    owner: usize,
+    /// The records whose hidden bit was cleared, and their objects.
+    records: Vec<(u32, usize)>,
+    old_array: usize,
+    old_counts: u32,
+    new_array: usize,
+    new_counts: u32,
+}
+
+static APPLIED: Mutex<Option<Applied>> = Mutex::new(None);
+
+fn auto_wanted() -> bool {
+    std::env::var("SLOPCAST_SLOT_AUTO").as_deref() == Ok("1")
+}
+
+/// The legacy station: `SLOPCAST_SLOT=<object>,<from>` (`from` is
+/// no longer used: the logo key comes from `SLOPCAST_LOGO_SWAP`).
+pub fn wanted() -> Option<(u32, u32)> {
+    let v = std::env::var("SLOPCAST_SLOT").ok()?;
+    let (a, b) = v.split_once(',')?;
+    let hex = |t: &str| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok();
+    Some((hex(a)?, hex(b)?))
+}
+
+/// Our stations: (object, logo key).
+fn ours() -> Vec<(u32, u64)> {
+    crate::radio::stations().iter().map(|s| (s.object, s.key)).collect()
+}
+
+/// Asks for the stations to be shown or hidden at the next tick (F11).
+pub fn request() {
+    // Hiding by hand keeps auto from showing them again.
+    let on_now = APPLIED.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    MANUAL_OFF.store(on_now, Ordering::Relaxed);
+    REQUEST.store(true, Ordering::Release);
+}
+
+/// The last switch's line, once.
+pub fn take_result() -> Option<String> {
+    RESULT.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// Whether the owner still holds our array.
+fn array_ours(a: &Applied) -> bool {
+    u64_at(a.owner + 8) == Some(a.new_array as u64) && u32_at(a.owner + 0x10) == Some(a.new_counts)
+}
+
+/// On the mod's native hook (a script thread, inside a native call): makes
+/// an asked-for switch, else lets auto look.
+pub fn tick(image: usize) {
+    if !crate::radio::ready() {
+        return;
+    }
+    if REQUEST.swap(false, Ordering::AcqRel) {
+        let line = toggle(image);
+        *RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
+        return;
+    }
+    auto(image);
+}
+
+/// Auto: shows the stations once the world has run a while, and again when
+/// the title has put its own state back.
+fn auto(image: usize) {
+    if !auto_wanted() || MANUAL_OFF.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(began) = crate::world::world_began_at() else { return };
+    if began.elapsed() < AUTO_AFTER {
+        return;
+    }
+    {
+        let mut looked = AUTO_LOOKED.lock().unwrap_or_else(|e| e.into_inner());
+        if looked.is_some_and(|t| t.elapsed() < AUTO_EVERY) {
+            return;
+        }
+        *looked = Some(std::time::Instant::now());
+    }
+    let mut applied = APPLIED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(a) = applied.as_ref() {
+        if array_ours(a) {
+            // Our array in place: show again any station hidden meanwhile.
+            for &(object, record) in &a.records {
+                if let Some([f]) = read::<1>(record + 1) {
+                    if f & HIDDEN != 0 {
+                        // SAFETY: the station's flag byte, found by `on`
+                        // and read just above.
+                        unsafe { std::ptr::write_volatile((record + 1) as *mut u8, f & !HIDDEN) };
+                        tracing::info!("radio slot: auto: station {object:#010x} was hidden again; shown again");
+                    }
+                }
+            }
+            return;
+        }
+        // The title put its own state back (a save loaded, a reload):
+        // nothing of ours to give back; switch on again below.
+        tracing::info!("radio slot: auto: the title put its own radio state back; showing the stations again");
+        *applied = None;
+    }
+    drop(applied);
+    let line = format!("{} (auto)", toggle(image));
+    *RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
+}
+
+/// `bytes` from the title's allocator, 16-byte aligned, inside the title's
+/// range; or why not.
+pub(crate) fn title_alloc(image: usize, bytes: usize) -> Result<usize, String> {
+    if read::<9>(image + ALLOC) != Some(ALLOC_ENTRY) {
+        return Err(format!("the title's allocator at title+{ALLOC:#x} does not start as expected"));
+    }
+    // SAFETY: the title's allocator of the calling thread (a script thread,
+    // inside a native call: `tick`), with its two arguments.
+    let alloc: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(image + ALLOC) };
+    let at = alloc(16, bytes as u64) as usize;
+    if at == 0 {
+        return Err("the title's allocator gave nothing".into());
+    }
+    if !(TITLE_LOW..TITLE_HIGH).contains(&at) {
+        // Not where the title's own memory is: not usable (and not ours to
+        // free with another allocator); left as it is.
+        return Err(format!("the title's allocator gave {at:#x}, outside its range"));
+    }
+    Ok(at)
+}
+
+fn read<const N: usize>(at: usize) -> Option<[u8; N]> {
+    let mut b = [0u8; N];
+    crate::radiotable::read_into(at, &mut b).then_some(b)
+}
+
+fn u64_at(at: usize) -> Option<u64> {
+    read::<8>(at).map(u64::from_le_bytes)
+}
+
+fn u32_at(at: usize) -> Option<u32> {
+    read::<4>(at).map(u32::from_le_bytes)
+}
+
+/// Shows or hides the stations. Returns a line for the log and the panel.
+pub fn toggle(image: usize) -> String {
+    let mut applied = APPLIED.lock().unwrap_or_else(|e| e.into_inner());
+    let line = match applied.take() {
+        Some(a) => off(&a),
+        None => match on(image, &ours()) {
+            Ok((a, left_out)) => {
+                let ids: Vec<String> = a.records.iter().map(|(o, _)| format!("{o:08x}")).collect();
+                let mut line = format!(
+                    "radio slot: on: {} station(s) shown ({}); array {:#x} -> {:#x}, {} -> {} entries",
+                    a.records.len(),
+                    ids.join(" "),
+                    a.old_array,
+                    a.new_array,
+                    a.old_counts & 0xffff,
+                    a.new_counts & 0xffff
+                );
+                if !left_out.is_empty() {
+                    line.push_str(&format!("; left out: {}", left_out.join("; ")));
+                }
+                *applied = Some(a);
+                line
+            }
+            Err(e) => format!("radio slot: not switched on: {e}"),
+        },
+    };
+    tracing::info!("{line}");
+    line
+}
+
+/// Shows `stations` (object, logo key). Also returns why any was left out.
+fn on(image: usize, stations: &[(u32, u64)]) -> Result<(Applied, Vec<String>), String> {
+    if stations.is_empty() {
+        return Err("no stations".into());
+    }
+    let owner = u64_at(image + OWNER_GLOBAL).ok_or("the owner global cannot be read")? as usize;
+    let size = crate::radiotable::image_size(image);
+    let vtable = u64_at(owner).ok_or("the owner cannot be read")? as usize;
+    if vtable < image || vtable >= image + size {
+        return Err(format!("the owner at {owner:#x} does not start with a pointer into the title ({vtable:#x})"));
+    }
+    // The name and logo array.
+    let old_array = u64_at(owner + 8).ok_or("the array header cannot be read")? as usize;
+    let old_counts = u32_at(owner + 0x10).ok_or("the array header cannot be read")?;
+    let (count, capacity) = ((old_counts & 0xffff) as usize, (old_counts >> 16) as usize);
+    if count == 0 || count != capacity || count > 200 {
+        return Err(format!("the array's count {count} and capacity {capacity} are not as expected"));
+    }
+    let mut entries = vec![0u8; count * ENTRY];
+    for (i, chunk) in entries.chunks_exact_mut(ENTRY).enumerate() {
+        chunk.copy_from_slice(&read::<ENTRY>(old_array + i * ENTRY).ok_or("the array cannot be read")?);
+    }
+    let id_of = |e: &[u8]| u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+    // The stations' records, through the owner's objects.
+    let objects = u32_at(owner + 0x840).ok_or("the station count cannot be read")? as usize;
+    if objects == 0 || objects > 256 {
+        return Err(format!("the owner holds {objects} stations: not as expected"));
+    }
+    let mut records = std::collections::HashMap::new();
+    for i in 0..objects {
+        let object = u64_at(owner + 0x40 + i * 8).unwrap_or(0) as usize;
+        let rec = if object == 0 { 0 } else { u64_at(object + 0x360).unwrap_or(0) as usize };
+        if let Some(id) = (rec != 0).then(|| u32_at(rec + 8)).flatten() {
+            records.insert(id, rec);
+        }
+    }
+    let mut left_out = Vec::new();
+    let mut shown: Vec<(u32, usize, u8)> = Vec::new();
+    for &(station, key) in stations {
+        let Some(&record) = records.get(&station) else {
+            left_out.push(format!("{station:08x} is not one of the owner's stations"));
+            continue;
+        };
+        let Some([flags]) = read::<1>(record + 1) else {
+            left_out.push(format!("{station:08x}'s record cannot be read"));
+            continue;
+        };
+        if flags & HIDDEN == 0 {
+            left_out.push(format!("{station:08x} is not hidden (flag byte {flags:#04x})"));
+            continue;
+        }
+        if entries.chunks_exact(ENTRY).any(|e| id_of(e) == station) {
+            left_out.push(format!("{station:08x} already has an entry"));
+            continue;
+        }
+        let mut ours = [0u8; ENTRY];
+        ours[0..4].copy_from_slice(&station.to_le_bytes());
+        ours[4..8].copy_from_slice(&station.to_le_bytes());
+        ours[8..16].copy_from_slice(&key.to_le_bytes());
+        entries.extend_from_slice(&ours);
+        shown.push((station, record, flags));
+    }
+    if shown.is_empty() {
+        return Err(format!("none could be shown: {}", left_out.join("; ")));
+    }
+    // From the title's own allocator (see the top of this file).
+    let new_array = title_alloc(image, entries.len())?;
+    // SAFETY: a fresh block of `entries.len()` bytes from the title's allocator.
+    unsafe { std::ptr::copy_nonoverlapping(entries.as_ptr(), new_array as *mut u8, entries.len()) };
+    let n = (count + shown.len()) as u32;
+    let new_counts = n | n << 16;
+    // SAFETY: the owner's array header and the stations' flag bytes, all
+    // read and checked above. The pointer goes first (the title still reads
+    // the old count of entries from it), then count and capacity in one
+    // aligned write, then the flags; each write is a single store.
+    unsafe {
+        std::ptr::write_volatile((owner + 8) as *mut u64, new_array as u64);
+        std::ptr::write_volatile((owner + 0x10) as *mut u32, new_counts);
+        for &(_, record, flags) in &shown {
+            std::ptr::write_volatile((record + 1) as *mut u8, flags & !HIDDEN);
+        }
+    }
+    let records = shown.into_iter().map(|(s, r, _)| (s, r)).collect();
+    Ok((Applied { owner, records, old_array, old_counts, new_array, new_counts }, left_out))
+}
+
+fn off(a: &Applied) -> String {
+    // Only put back what is still ours.
+    let ours = array_ours(a);
+    // SAFETY: the same places `on` wrote, in the reverse order; the array
+    // header only while it still holds what `on` put there.
+    unsafe {
+        for &(_, record) in &a.records {
+            if let Some([f]) = read::<1>(record + 1) {
+                std::ptr::write_volatile((record + 1) as *mut u8, f | HIDDEN);
+            }
+        }
+        if ours {
+            std::ptr::write_volatile((a.owner + 0x10) as *mut u32, a.old_counts);
+            std::ptr::write_volatile((a.owner + 8) as *mut u64, a.old_array as u64);
+        }
+    }
+    if ours {
+        "radio slot: off: the stations are hidden again and the title's own array is back".to_owned()
+    } else {
+        "radio slot: off: the stations are hidden again; the array header had changed since, so it was left as the title has it".to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_slot_setting_names_two_stations() {
+        // SAFETY: tests run on their own; nothing else reads this variable.
+        unsafe { std::env::set_var("SLOPCAST_SLOT", "5a9bf03c, 0xbd4f1e73") };
+        assert_eq!(wanted(), Some((0x5a9b_f03c, 0xbd4f_1e73)));
+        unsafe { std::env::set_var("SLOPCAST_SLOT", "5a9bf03c") };
+        assert_eq!(wanted(), None);
+        unsafe { std::env::remove_var("SLOPCAST_SLOT") };
+    }
+}
