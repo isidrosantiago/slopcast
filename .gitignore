@@ -35,3 +35,6 @@ node_modules/
 /storage/
 /target-dll
 /target-play
+
+# Local working notes, not shared.
+/docs/RADIO-OPEN.md
