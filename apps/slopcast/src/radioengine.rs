@@ -23,7 +23,11 @@
 //!   rate, to 48 kHz stereo, with the station's volume and each song's
 //!   gain) about two seconds ahead into the ring. Tuning in starts at the
 //!   live broadcast's position (`radioplay::live_position`); from then on
-//!   the songs play on back to back, across the game's own track changes.
+//!   the songs play on back to back, across the game's own track changes;
+//!   the next song is read on its own thread 20 s before the current one
+//!   ends. A walk that briefly finds no decoder of ours (the game swapping
+//!   the station's sounds) keeps the station for 1.5 s, so the feeder does
+//!   not drop its buffer and tune in again (a short cut, then the song).
 //!   With `SLOPCAST_ENGINE_TONE=1` a test tone is written instead
 //!   (440 Hz, then 660 Hz each other second; runs 26-27).
 
@@ -309,8 +313,35 @@ pub fn tick(image: usize) {
     }
     publish(&FEED, &feed);
     publish(&MUTE, &mute);
-    WANT.store(stations.first().copied().unwrap_or(0), Ordering::Relaxed);
+    // The walk can come up empty for a moment while the game swaps the
+    // station's sounds (its own track change under ours): keep the station
+    // streamed through that, so the feeder keeps its buffer and position
+    // instead of tuning in again (a cut of up to a second, then the song
+    // goes on). Another of our stations is taken at once.
+    static SEEN_AT: AtomicU64 = AtomicU64::new(0);
+    static LOST_AT: AtomicU64 = AtomicU64::new(0);
+    let found = stations.first().copied().unwrap_or(0);
+    let current = WANT.load(Ordering::Relaxed);
+    if found != 0 {
+        let lost = LOST_AT.swap(0, Ordering::Relaxed);
+        if lost != 0 && found == current {
+            tracing::info!("radio engine: our station's decoder was gone for {} ms; kept playing", now.saturating_sub(lost));
+        }
+        SEEN_AT.store(now, Ordering::Relaxed);
+        WANT.store(found, Ordering::Relaxed);
+    } else if current != 0 {
+        if LOST_AT.load(Ordering::Relaxed) == 0 {
+            LOST_AT.store(now, Ordering::Relaxed);
+        }
+        if now.saturating_sub(SEEN_AT.load(Ordering::Relaxed)) >= KEEP_STATION_MS {
+            LOST_AT.store(0, Ordering::Relaxed);
+            WANT.store(0, Ordering::Relaxed);
+        }
+    }
 }
+
+/// How long the station stays streamed after its decoder was last found.
+const KEEP_STATION_MS: u64 = 1500;
 
 /// In place of the decoder's output step.
 extern "C" fn opus_output(decoder: usize) -> usize {
@@ -482,18 +513,25 @@ fn tune(station: usize) -> Option<Feed> {
     Some(f)
 }
 
+/// Seconds before a song's end when the next one is read.
+const PRELOAD_SECONDS: f64 = 20.0;
+
 /// The feeder thread: keeps the ring about two seconds ahead for the
 /// station being fed.
 fn feeder() {
     let r = ring();
     let mut streaming = 0usize;
     let mut feed: Option<Feed> = None;
+    // The next song, read and decoded on its own thread before the current
+    // one ends, so a song change never waits on the disk.
+    let mut next: Option<(usize, std::thread::JoinHandle<Option<Feed>>)> = None;
     loop {
         std::thread::sleep(std::time::Duration::from_millis(5));
         let want = WANT.load(Ordering::Relaxed);
         if want != streaming {
             streaming = want;
             feed = None;
+            next = None;
             r.epoch.fetch_add(1, Ordering::AcqRel);
             PENDING_AT.store(usize::MAX, Ordering::Relaxed);
             PLAYING.store(0, Ordering::Relaxed);
@@ -513,6 +551,13 @@ fn feeder() {
             }
         }
         let Some(f) = feed.as_mut() else { continue };
+        let len = crate::radioplay::playlist_of(f.station).map_or(1, <[_]>::len).max(1);
+        let following = (f.entry + 1) % len;
+        let left = (f.audio.frames.len() as f64 - f.at) / f64::from(f.audio.rate.max(1));
+        if next.is_none() && left < PRELOAD_SECONDS {
+            let station = f.station;
+            next = std::thread::Builder::new().name("slopcast radio next".into()).spawn(move || open(station, following, 0.0)).ok().map(|h| (following, h));
+        }
         // Fill to about two seconds, 20 ms at a time.
         while r.head.load(Ordering::Relaxed) - r.tail.load(Ordering::Acquire) + 1920 <= RING_SAMPLES {
             if WANT.load(Ordering::Relaxed) != streaming {
@@ -521,10 +566,14 @@ fn feeder() {
             let head = r.head.load(Ordering::Relaxed);
             for k in 0..960 {
                 if f.at as usize + 1 >= f.audio.frames.len() {
-                    // The next song of the playlist.
-                    let len = crate::radioplay::playlist_of(f.station).map_or(1, <[_]>::len);
-                    let next = (f.entry + 1) % len;
-                    match open(f.station, next, 0.0) {
+                    // The next song of the playlist: the preloaded one,
+                    // else read now.
+                    let following = (f.entry + 1) % len;
+                    let ready = match next.take() {
+                        Some((entry, h)) if entry == following => h.join().ok().flatten(),
+                        _ => None,
+                    };
+                    match ready.or_else(|| open(f.station, following, 0.0)) {
                         Some(n) => {
                             *f = n;
                             let list = crate::radioplay::playlist_of(f.station).unwrap_or(&[]);

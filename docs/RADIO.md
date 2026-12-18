@@ -540,7 +540,7 @@ Done since this list began: stand-alone start without the probe (run 17); addres
 Still open, roughly in order:
 
 1. **Auto-on after a save load that resets the radio**: every save loaded so far kept our state, so the code for a reset (`the title put its own radio state back`) is still untested. Also still to check: F11-off stays off across a load.
-2. **Faster tune-in**: the feeder reads the whole WAV before the first audio, so tuning in has a short gap. Read the header and the few seconds around the live position first and the rest in the background, and load the next song before the current one ends. The station-changed event (`0x334fa1e99a0a0520`) could start this earlier than the current-station native does.
+2. **Faster tune-in**: the feeder reads the whole WAV before the first audio, so tuning in has a short gap. Read the header and the few seconds around the live position first and the rest in the background. (The next song is already read 20 s before the current one ends.) The station-changed event (`0x334fa1e99a0a0520`) could start this earlier than the current-station native does.
 3. **DJ, ident and advert interleaving**: tracks already carry `kind`; the mod plays everything in list order. Needs rules (for example an ident every N songs) and a way to mark a file's kind in the app.
 4. **One feeder per station**: the feeder streams one station at a time, so a second car on another of our stations hears silence.
 5. **Clean-up**: decide whether to drop the legacy ini station (`SLOPCAST_SLOT` with WAVs in `mods\radio\`) and the obsolete `radiologo.rs`; add tests for the engine's pure parts (the ring, the song-start marker).
