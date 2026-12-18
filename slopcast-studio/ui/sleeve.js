@@ -77,7 +77,29 @@ export async function sleeveFor(station) {
  */
 export function accentOf(canvas, name) {
   const a = sampledAccent(canvas, name);
-  return { ...a, h: awayFromStates(a.h) };
+  const h = awayFromStates(a.h);
+  return { h, s: a.s, l: fillLightness(h, a.s) };
+}
+
+/**
+ * Accent fills sit at 60% lightness. Some hues (blues, violets) are too dark there for
+ * the ink on them to reach 4.5:1, so those step up until it does.
+ */
+function fillLightness(h, s) {
+  const ink = 0.0062; // relative luminance of #0c1118
+  for (let l = 60; l < 80; l += 2) {
+    if ((luminance(h, s, l) + 0.05) / (ink + 0.05) >= 4.6) return l;
+  }
+  return 80;
+}
+
+function luminance(h, s, l) {
+  s /= 100;
+  l /= 100;
+  const k = (n) => (n + h / 30) % 12;
+  const f = (n) => l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+  const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * lin(f(0)) + 0.7152 * lin(f(8)) + 0.0722 * lin(f(4));
 }
 
 /** Amber means "the game is running" and red means "won't play": a station never takes those hues. */
@@ -89,7 +111,7 @@ function awayFromStates(h) {
 }
 
 /** The app's own green, for a station with nothing of its own yet. */
-export const APP_ACCENT = { h: 88, s: 72 };
+export const APP_ACCENT = { h: 88, s: 72, l: 60 };
 
 function sampledAccent(canvas, name) {
   const n = 24;

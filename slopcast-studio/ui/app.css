@@ -38,6 +38,7 @@
   /* The accent: the logo's green until a station lends its own. */
   --accent-h: 88;
   --accent-s: 72%;
+  --accent-l: 60%;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
 
   color-scheme: dark;
@@ -50,8 +51,8 @@
 }
 /* The accent is worked out again wherever a station sets its own hue. */
 :root, .side, .side-row, .tile, .station {
-  --accent: hsl(var(--accent-h) var(--accent-s) 60%);
-  --accent-soft: hsl(var(--accent-h) var(--accent-s) 60% / 0.16);
+  --accent: hsl(var(--accent-h) var(--accent-s) var(--accent-l));
+  --accent-soft: hsl(var(--accent-h) var(--accent-s) var(--accent-l) / 0.16);
   --accent-text: hsl(var(--accent-h) var(--accent-s) 76%);
 }
 * { box-sizing: border-box; }
@@ -112,7 +113,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   padding: 16px 12px 12px;
   background: var(--side);
   border-right: 1px solid var(--line);
-  --accent-h: 88; --accent-s: 72%;
+  --accent-h: 88; --accent-s: 72%; --accent-l: 60%;
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 4px 14px; font-size: 15px; font-weight: 750; letter-spacing: -0.01em; }
 .brand img { border-radius: 8px; }

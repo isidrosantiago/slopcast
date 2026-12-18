@@ -31,6 +31,7 @@ const minutes = (sec) => {
 const setAccent = (el, a) => {
   el.style.setProperty("--accent-h", a.h);
   el.style.setProperty("--accent-s", `${a.s}%`);
+  el.style.setProperty("--accent-l", `${a.l ?? 60}%`);
 };
 
 // -------------------------------------------------------------- views
