@@ -65,6 +65,8 @@ The code is this repository (`main`).
 
 ### Working `slopcast.ini`
 
+The ini is optional: the DLL has `SLOPCAST_SLOT_AUTO=1` and `SLOPCAST_LOGO_SWAP=4565e7460cd71e92,718dc4e912037335` built in (`front.rs`, `DEFAULTS`), so a fresh install with station packs in `mods\radio\` needs no ini. A line in the ini overrides a default (`SLOPCAST_SLOT_AUTO=0`: stations only with F11; `SLOPCAST_LOGO_SWAP=off`: no template logo). The block below is the legacy ini station's setup; `SLOPCAST_LOGO_IMAGE` is no longer read.
+
 ```ini
 SLOPCAST_SLOT=5a9bf03c,fd094486
 SLOPCAST_SLOT_AUTO=1
@@ -420,15 +422,15 @@ tracks\01.wav    the audio, as the json lists it (the app converts MP3/OGG/FLAC/
 | `SLOPCAST_WATCH_AT` | `+0x840:4,+0x964:4,…` | radiowatch | Watch radio owner offsets (max 4) instead |
 | `SLOPCAST_LOGO` | `1` | radiologo | Obsolete logo search |
 | `SLOPCAST_SLOT` | `<hidden station>,<logo donor station>` | radio, radioslot | Turns the station on. F11 toggles the slot. |
-| `SLOPCAST_SLOT_AUTO` | `1` | radioslot | Auto-on 15 s after load, kept on |
+| `SLOPCAST_SLOT_AUTO` | `1` (default), `0` | radioslot | Auto-on 15 s after load, kept on; `0`: only F11 |
 | `SLOPCAST_ENGINE_TONE` | `1` | radioengine | Write a test tone into our stations instead of their songs (diagnostics) |
 | `SLOPCAST_LEVEL` | `0` | radiolevel | Turns off the level stage (each song brought to about -12.5 LUFS, the game's stations' level, then a -1 dBFS lookahead limiter); on by default |
 | `SLOPCAST_METER` | `1` | radiometer | Level meter: every 10 s, each station's loudness (LUFS) and peaks (dBFS) at the decoders, the game's and ours, in `slopcast.log` |
 | `SLOPCAST_PLAY_DIR` | path | radioplay | Music folder (default `radio`, relative to the DLL) |
 | `SLOPCAST_PLAY_VOLUME` | 0..2 | radio | The legacy ini station's volume (packs have their own) |
 | `SLOPCAST_LOGO_HOOK` | `1` | radiologohook | Hook `image_from_key` and log calls |
-| `SLOPCAST_LOGO_SWAP` | `<donor key>,<fallback key>` (hex u64) | radiologohook | The donor key to replace, and the fallback to draw instead |
-| `SLOPCAST_LOGO_IMAGE` | `1` | radiologohook | Make and draw our own texture for the donor key |
+| `SLOPCAST_LOGO_SWAP` | `<donor key>,<fallback key>` (hex u64); default `4565e7460cd71e92,718dc4e912037335`; `off` | radiologohook | The donor key to replace, and the fallback to draw instead |
+| `SLOPCAST_LOGO_IMAGE` | — | — | No longer read: our textures are always made |
 | `SLOPCAST_LOGO_BIND` | hex | radiologohook | Bind flags for `tex_create` (default 8, which works) |
 
 **Logo keys seen**, as the u64 `(word3 << 32) | word2`:

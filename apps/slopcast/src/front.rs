@@ -26,12 +26,23 @@ fn dll_dir(module: usize) -> Option<PathBuf> {
     crate::title::image_path(module).and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
+/// The settings a fresh install needs, so the mod works with no
+/// `slopcast.ini`: our stations shown in the radio menu by themselves, and
+/// the logo the menu keeps loaded (Thrillbilly Mud Club's, drawn by no
+/// other station) used as the template our stations' logos are drawn over,
+/// with The Vault's as the fallback until a station's texture is made.
+/// A line in the ini (or the environment) overrides each:
+/// `SLOPCAST_SLOT_AUTO=0` leaves the stations to F11,
+/// `SLOPCAST_LOGO_SWAP=off` turns the template off.
+const DEFAULTS: [(&str, &str); 2] = [("SLOPCAST_SLOT_AUTO", "1"), ("SLOPCAST_LOGO_SWAP", "4565e7460cd71e92,718dc4e912037335")];
+
 /// `slopcast.ini` beside the DLL: `NAME=value` lines for the mod's
-/// switches (`LARP_*`, `SLOPCAST_*`; `#` starts a comment). A name already
-/// set in the environment keeps its value.
+/// switches (`LARP_*`, `SLOPCAST_*`; `#` starts a comment), over
+/// [`DEFAULTS`]. A name already set in the environment keeps its value.
 fn apply_settings(dir: &Path) {
     // The DLL's own folder, for the radio player's files (radioplay.rs).
     let mut pairs: Vec<(String, String)> = vec![("SLOPCAST_DLL_DIR".to_owned(), dir.to_string_lossy().into_owned())];
+    pairs.extend(DEFAULTS.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
     if let Ok(text) = std::fs::read_to_string(dir.join("slopcast.ini")) {
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or("").trim();
