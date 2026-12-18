@@ -293,6 +293,20 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .seg input:checked + span { background: var(--accent); color: var(--ink-on-accent); }
 .seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* On/off: applies at once, like Delete; off stations are dimmed, not hidden. */
+.switch { display: inline-flex; align-items: center; gap: 9px; height: 36px; padding: 0 12px 0 8px; cursor: pointer; font-weight: 650; background: rgba(10, 14, 20, 0.28); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 7px; }
+.switch:hover { background: rgba(10, 14, 20, 0.45); }
+.switch[hidden] { display: none; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch .knob { position: relative; width: 32px; height: 18px; border-radius: 9px; background: rgba(196, 212, 235, 0.25); transition: background-color 0.15s; }
+.switch .knob::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--text); transition: transform 0.2s var(--ease); }
+.switch input:checked + .knob { background: var(--accent); }
+.switch input:checked + .knob::after { transform: translateX(14px); background: var(--ink-on-accent); }
+.switch input:focus-visible + .knob { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tile.off .cover img, .side-row.off img { filter: grayscale(1); opacity: 0.45; }
+.tile.off .tile-name, .side-row.off .side-name { color: var(--text-2); }
+.off-note { margin-bottom: 20px; padding: 12px 14px; color: var(--text-2); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+
 .page { padding: 4px 32px 40px; }
 .alert {
   display: flex; gap: 10px; align-items: flex-start;

@@ -106,10 +106,12 @@ function renderLibrary() {
     const b = Object.assign(document.createElement("button"), { type: "button", className: "tile" });
     setAccent(b, s.accent);
     const bad = s.problems.length > 0;
-    b.setAttribute("aria-label", `${s.name}, ${songs(s.tracks)}${bad ? ", won't play until fixed" : ""}`);
+    const off = !s.enabled;
+    if (off) b.classList.add("off");
+    b.setAttribute("aria-label", `${s.name}, ${songs(s.tracks)}${off ? ", off" : ""}${bad ? ", won't play until fixed" : ""}`);
     b.innerHTML = `<span class="cover"><img alt="" draggable="false"></span>
       <span class="tile-name"></span>
-      <span class="tile-meta${bad ? " bad" : ""}">${bad ? `${ICON.warn}Won't play until fixed` : songs(s.tracks)}</span>`;
+      <span class="tile-meta${bad ? " bad" : ""}">${bad ? `${ICON.warn}Won't play until fixed` : off ? `Off · ${songs(s.tracks)}` : songs(s.tracks)}</span>`;
     b.querySelector("img").src = s.cover;
     b.querySelector(".tile-name").textContent = s.name;
     b.onclick = () => openStation(s.folder);
@@ -140,7 +142,8 @@ function renderSide() {
     b.dataset.folder = s.folder;
     setAccent(b, s.accent);
     const bad = s.problems.length > 0;
-    b.innerHTML = `<img alt="" draggable="false"><span class="side-text"><span class="side-name"></span><span class="side-meta${bad ? " bad" : ""}">${bad ? "Won't play" : songs(s.tracks)}</span></span>`;
+    if (!s.enabled) b.classList.add("off");
+    b.innerHTML = `<img alt="" draggable="false"><span class="side-text"><span class="side-name"></span><span class="side-meta${bad ? " bad" : ""}">${bad ? "Won't play" : s.enabled ? songs(s.tracks) : "Off"}</span></span>`;
     b.querySelector("img").src = s.cover;
     b.querySelector(".side-name").textContent = s.name;
     b.title = s.name;
@@ -362,6 +365,8 @@ function showStation(problems) {
   $("name-err").hidden = $("songs-err").hidden = true;
   document.querySelector(`input[name="order"][value="${current.order === "shuffle" ? "shuffle" : "in_order"}"]`).checked = true;
   $("delete").closest(".danger-zone").hidden = isNew;
+  $("enabled-wrap").hidden = isNew;
+  showEnabled();
   const p = $("problems");
   p.hidden = !problems.length;
   p.replaceChildren();
@@ -377,6 +382,29 @@ function showStation(problems) {
   dirtyState();
   show("station");
   $("station").querySelector(".scroller").scrollTop = 0;
+}
+
+/** The on/off switch shows the saved station's state; it is not part of the unsaved changes. */
+function showEnabled() {
+  const on = current.base.enabled !== false;
+  $("enabled").checked = on;
+  $("enabled-text").textContent = on ? "On in the game" : "Off in the game";
+  $("off-note").hidden = on || !current.folder;
+}
+
+async function setEnabled(on) {
+  if (!current?.folder || busy) return showEnabled();
+  try {
+    await invoke("set_station_enabled", { folder: current.folder, enabled: on });
+    if (on) delete current.base.enabled;
+    else current.base.enabled = false;
+    showEnabled();
+    await refresh();
+    toast(on ? "Turned on. The game plays it the next time it starts." : "Turned off. The game leaves it out the next time it starts. Nothing was deleted.");
+  } catch (e) {
+    showEnabled();
+    setStatus(String(e), true);
+  }
 }
 
 function changed() {
@@ -684,6 +712,7 @@ $("logo-choose").onclick = () => $("logo-file").click();
 $("add-songs").onchange = (e) => (addSongs(e.target.files), (e.target.value = ""));
 $("save").onclick = save;
 $("delete").onclick = remove;
+$("enabled").onchange = (e) => setEnabled(e.target.checked);
 
 document.addEventListener("keydown", (e) => {
   if (!$("modal").hidden) return;

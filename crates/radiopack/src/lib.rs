@@ -26,6 +26,9 @@
 //! }
 //! ```
 //!
+//! A station turned off in the creator app has `"enabled": false`: the mod
+//! leaves it out of the game, but it keeps its folder and its object.
+//!
 //! `lufs` is the track's loudness as the creator app measured it when it
 //! saved the pack ([`loudness`]); the mod brings each song to the game's
 //! level with it, and measures a track that has none itself. (Packs from
@@ -82,10 +85,14 @@ pub const NAME_MAX: usize = 40;
 /// The most tracks one station may list.
 pub const TRACKS_MAX: usize = 2000;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Station {
     pub format: u32,
     pub name: String,
+    /// Off: the mod leaves the station out (its object stays taken, so it
+    /// comes back as it was). Written only when off.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub enabled: bool,
     /// The logo file (PNG, any size: the mod scales it to 256 x 256); none:
     /// the mod's default logo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,6 +106,14 @@ pub struct Station {
     /// Settings for the game the pack is played in.
     #[serde(default, skip_serializing_if = "Game::is_empty")]
     pub game: Game,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 fn default_volume() -> f32 {
@@ -443,5 +458,15 @@ mod tests {
         assert_eq!(all[0].folder(), "A good one");
         assert!(all[0].station.is_ok());
         assert_eq!(all[1].station.as_ref().unwrap_err().len(), 2, "logo and track missing");
+    }
+
+    #[test]
+    fn a_station_is_on_unless_it_says_off() {
+        let on = Station::parse(r#"{"format":1,"name":"On","tracks":[{"file":"1.wav"}]}"#).unwrap();
+        assert!(on.enabled);
+        assert!(!on.to_json().contains("enabled"), "on is not written");
+        let off = Station::parse(r#"{"format":1,"name":"Off","enabled":false,"tracks":[{"file":"1.wav"}]}"#).unwrap();
+        assert!(!off.enabled);
+        assert!(!Station::parse(&off.to_json()).unwrap().enabled, "off survives a save");
     }
 }
