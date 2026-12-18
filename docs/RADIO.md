@@ -422,6 +422,8 @@ tracks\01.wav    the audio, as the json lists it (the app converts MP3/OGG/FLAC/
 | `SLOPCAST_SLOT` | `<hidden station>,<logo donor station>` | radio, radioslot | Turns the station on. F11 toggles the slot. |
 | `SLOPCAST_SLOT_AUTO` | `1` | radioslot | Auto-on 15 s after load, kept on |
 | `SLOPCAST_ENGINE_TONE` | `1` | radioengine | Write a test tone into our stations instead of their songs (diagnostics) |
+| `SLOPCAST_LEVEL` | `0` | radiolevel | Turns off the level stage (each song brought to about -12.5 LUFS, the game's stations' level, then a -1 dBFS lookahead limiter); on by default |
+| `SLOPCAST_METER` | `1` | radiometer | Level meter: every 10 s, each station's loudness (LUFS) and peaks (dBFS) at the decoders, the game's and ours, in `slopcast.log` |
 | `SLOPCAST_PLAY_DIR` | path | radioplay | Music folder (default `radio`, relative to the DLL) |
 | `SLOPCAST_PLAY_VOLUME` | 0..2 | radio | The legacy ini station's volume (packs have their own) |
 | `SLOPCAST_LOGO_HOOK` | `1` | radiologohook | Hook `image_from_key` and log calls |

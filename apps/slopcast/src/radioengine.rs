@@ -21,7 +21,8 @@
 //!   buffer; an empty ring gives silence, never the hidden station's song;
 //! * a feeder thread ([`feeder`]) decodes the station's songs (WAV, any
 //!   rate, to 48 kHz stereo, with the station's volume and each song's
-//!   gain) about two seconds ahead into the ring. Tuning in starts at the
+//!   gain, brought to the game's stations' loudness and limited:
+//!   radiolevel.rs) about two seconds ahead into the ring. Tuning in starts at the
 //!   live broadcast's position (`radioplay::live_position`); from then on
 //!   the songs play on back to back, across the game's own track changes;
 //!   the next song is read on its own thread 20 s before the current one
@@ -258,6 +259,31 @@ fn station_objects(image: usize) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// For the level meter: every station's current track's decoders (the
+/// game's and ours), each with its station's id; every fifth walk.
+fn meter_walk(image: usize) {
+    static WALKS: AtomicU64 = AtomicU64::new(0);
+    if !WALKS.fetch_add(1, Ordering::Relaxed).is_multiple_of(5) {
+        return;
+    }
+    let Some(owner) = u64_at(image + crate::radioslot::OWNER_GLOBAL).map(|o| o as usize) else { return };
+    let n = u32_at(owner + 0x840).unwrap_or(0).min(256) as usize;
+    let mut out = Vec::new();
+    for i in 0..n {
+        let Some(object) = u64_at(owner + 0x40 + i * 8).map(|o| o as usize) else { continue };
+        let Some(id) = u64_at(object + 0x360).and_then(|r| u32_at(r as usize + 8)) else { continue };
+        let Some(t) = u64_at(object + 0x20).map(|t| t as usize).filter(|&t| is(image, t, VT_RADIO_TRACK)) else { continue };
+        let mut found = Vec::new();
+        for off in [0x340, 0x348] {
+            if let Some(h) = u64_at(t + off) {
+                decoders(image, h, &mut found);
+            }
+        }
+        out.extend(found.into_iter().enumerate().map(|(k, d)| (d, id, k == 0)));
+    }
+    crate::radiometer::publish(&out);
+}
+
 fn publish(slots: &[AtomicUsize; SLOTS], list: &[usize]) {
     for (i, s) in slots.iter().enumerate() {
         let v = list.get(i).copied().unwrap_or(0);
@@ -282,6 +308,9 @@ pub fn tick(image: usize) {
         return;
     }
     NEXT.store(now + WALK_EVERY_MS, Ordering::Relaxed);
+    if crate::radiometer::on() {
+        meter_walk(image);
+    }
     let (mut feed, mut mute, mut stations) = (Vec::new(), Vec::new(), Vec::new());
     for (object, station) in station_objects(image) {
         let track = |off: usize| u64_at(object + off).map(|t| t as usize).filter(|&t| is(image, t, VT_RADIO_TRACK));
@@ -352,26 +381,35 @@ extern "C" fn opus_output(decoder: usize) -> usize {
     } else {
         PASSED.fetch_add(1, Ordering::Relaxed);
     }
+    // The level meter: what the game is about to read, ours included.
+    if crate::radiometer::on()
+        && let Some((dst, frames, ch)) = output_buffer(decoder)
+    {
+        // SAFETY: the decoder's output buffer for this step, as
+        // `output_buffer` checked it.
+        crate::radiometer::measure(decoder, unsafe { std::slice::from_raw_parts(dst, frames * ch) }, ch);
+    }
     // SAFETY: the function as it was (the detour's trampoline).
     let original: extern "C" fn(usize) -> usize = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     original(decoder)
 }
 
-/// Our 20 ms (or silence) into the decoder's output buffer.
-fn write(decoder: usize, feed: Option<usize>) {
+/// The decoder's output buffer for this step: (floats, frames, channels).
+/// Only for a decoder the game is about to read out (in the hook).
+fn output_buffer(decoder: usize) -> Option<(*mut f32, usize, usize)> {
     let image = IMAGE.load(Ordering::Relaxed);
     let table = image + DECODE_TABLE;
     let memory_at = image + DECODE_MEMORY;
-    if table == 0 || memory_at == 0 {
-        return;
+    if table == 0 || memory_at == 0 || decoder == 0 {
+        return None;
     }
-    // SAFETY: the decoder the game is about to read out (its class checked
-    // when published); its stream number, the stream's table entry, and the
-    // decode memory are the game's, read as the original reads them.
+    // SAFETY: the decoder the game is about to read out; its stream number,
+    // the stream's table entry, and the decode memory are the game's, read
+    // as the original reads them.
     unsafe {
         let s = std::ptr::read_unaligned((decoder + 0x5b58) as *const i32);
         if !(0..256).contains(&s) {
-            return;
+            return None;
         }
         let e = table + 0x330 + s as usize * 12;
         let bytes = std::ptr::read_unaligned((e + 4) as *const u32) as usize;
@@ -379,10 +417,18 @@ fn write(decoder: usize, feed: Option<usize>) {
         let ch = usize::from(*((decoder + 0xe0) as *const u8));
         let memory = std::ptr::read_unaligned(memory_at as *const u64) as usize;
         if slot < 0 || bytes == 0 || bytes > 0x1e00 || !(1..=2).contains(&ch) || memory == 0 {
-            return;
+            return None;
         }
-        let dst = (memory + 0x14000 + slot as usize * 0x1e00) as *mut f32;
-        let frames = bytes / (4 * ch);
+        Some(((memory + 0x14000 + slot as usize * 0x1e00) as *mut f32, bytes / (4 * ch), ch))
+    }
+}
+
+/// Our 20 ms (or silence) into the decoder's output buffer.
+fn write(decoder: usize, feed: Option<usize>) {
+    let Some((dst, frames, ch)) = output_buffer(decoder) else { return };
+    // SAFETY: the decoder's output buffer for this step (its class checked
+    // when published), as `output_buffer` found it.
+    unsafe {
         // A fed decoder of another of our stations than the one streamed.
         let feed = feed.filter(|&i| tone() || FEED_STATION[i].load(Ordering::Relaxed) == WANT.load(Ordering::Relaxed));
         match feed {
@@ -497,10 +543,27 @@ fn open(station: usize, entry: usize, at_seconds: f64) -> Option<Feed> {
         }
     };
     let at = at_seconds * f64::from(audio.rate);
-    // Level: the station's volume times the song's gain (run 28: songs at
-    // full level were a bit louder than the game's stations; 0.8, about
-    // -2 dB, sits between that and the quieter first try).
-    Some(Feed { station, entry, audio, at, level: s.volume * t.gain })
+    // Level: the song brought to about the game's stations' loudness
+    // (radiolevel.rs; the limiter in the feeder keeps its peaks under the
+    // ceiling), times the station's volume (0.8, the packs' default, is
+    // the game's level) and the song's own gain. With the level stage off:
+    // the volume times the song's gain, as before (run 28: songs at full
+    // level were a bit louder than the game's stations; 0.8 sat between).
+    let level = if crate::radiolevel::on() {
+        let loudness = crate::radiolevel::loudness(&audio.frames, audio.rate);
+        let gain = crate::radiolevel::song_gain(loudness);
+        tracing::info!(
+            "radio level: {:?}: {} LUFS, {:+.1} dB to {} LUFS",
+            t.title,
+            loudness.map_or_else(|| "silent".to_owned(), |l| format!("{l:.1}")),
+            20.0 * gain.log10(),
+            crate::radiolevel::TARGET_LUFS
+        );
+        gain * s.volume / crate::radiolevel::DEFAULT_VOLUME * t.gain
+    } else {
+        s.volume * t.gain
+    };
+    Some(Feed { station, entry, audio, at, level })
 }
 
 /// The station's live broadcast position now.
@@ -525,6 +588,8 @@ fn feeder() {
     // The next song, read and decoded on its own thread before the current
     // one ends, so a song change never waits on the disk.
     let mut next: Option<(usize, std::thread::JoinHandle<Option<Feed>>)> = None;
+    // Across songs, new for each station tuned in.
+    let mut limiter = crate::radiolevel::Limiter::new();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(5));
         let want = WANT.load(Ordering::Relaxed);
@@ -532,6 +597,7 @@ fn feeder() {
             streaming = want;
             feed = None;
             next = None;
+            limiter = crate::radiolevel::Limiter::new();
             r.epoch.fetch_add(1, Ordering::AcqRel);
             PENDING_AT.store(usize::MAX, Ordering::Relaxed);
             PLAYING.store(0, Ordering::Relaxed);
@@ -587,6 +653,7 @@ fn feeder() {
                 let (a, b) = (f.audio.frames[i], f.audio.frames[(i + 1).min(f.audio.frames.len() - 1)]);
                 let l = (a[0] + (b[0] - a[0]) * t) * f.level;
                 let rt = (a[1] + (b[1] - a[1]) * t) * f.level;
+                let (l, rt) = if crate::radiolevel::on() { limiter.run(l, rt) } else { (l, rt) };
                 r.buf[(head + k * 2) % RING_SAMPLES].store(l.to_bits(), Ordering::Relaxed);
                 r.buf[(head + k * 2 + 1) % RING_SAMPLES].store(rt.to_bits(), Ordering::Relaxed);
                 f.at += f64::from(f.audio.rate) / f64::from(RATE);

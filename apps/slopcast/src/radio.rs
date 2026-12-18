@@ -273,6 +273,12 @@ fn keys() {
                     tracing::info!("{line}");
                 }
             }
+            // The level meter's lines (with SLOPCAST_METER=1).
+            if crate::radiometer::on() {
+                for line in crate::radiometer::report() {
+                    tracing::info!("{line}");
+                }
+            }
         }
         std::thread::sleep(Duration::from_millis(50));
         // SAFETY: plain key state queries.
