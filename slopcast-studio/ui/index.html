@@ -6,68 +6,177 @@
   <link rel="stylesheet" href="app.css">
 </head>
 <body>
-  <aside id="side">
-    <header class="brand">Slopcast Studio</header>
-    <button id="new" class="primary wide">+ New station</button>
-    <ul id="stations"></ul>
-    <footer id="where">
-      <div class="label">Mods folder</div>
-      <div id="mods-path" class="path">…</div>
-      <button id="change-mods" class="link">Change…</button>
-    </footer>
-  </aside>
+  <nav class="side" aria-label="Studio">
+    <div class="brand">
+      <img src="mark.png" alt="" width="36" height="36">
+      <span>Slopcast Studio</span>
+    </div>
 
-  <main id="main">
-    <div id="game-banner" class="banner" hidden>The game is running: it reads stations only when it starts, so restart it to hear your changes.</div>
+    <button id="new" class="btn primary wide" type="button">
+      <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+      New station
+    </button>
 
-    <section id="empty" class="empty">
-      <h1>Your radio stations</h1>
-      <p>Make a station with its own logo and songs. It shows up in the game's station menu the next time the game starts.</p>
-      <button id="new-2" class="primary">+ New station</button>
-    </section>
+    <button id="nav-library" class="nav-item" type="button" aria-current="page">
+      <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="11" y="3" width="6" height="6" rx="1"/><rect x="3" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></svg>
+      <span>All stations</span>
+      <span id="nav-count" class="nav-count"></span>
+    </button>
 
-    <section id="editor" hidden>
-      <div class="head">
-        <label class="logo" id="logo-drop" title="Choose a logo (PNG, JPG or WebP)">
-          <img id="logo-img" alt="">
-          <span id="logo-hint">Choose a logo</span>
-          <input id="logo-file" type="file" accept="image/png,image/jpeg,image/webp" hidden>
-        </label>
-        <div class="fields">
-          <label class="field">Station name
-            <input id="name" maxlength="40" placeholder="My Station" autocomplete="off">
-          </label>
-          <label class="check"><input id="shuffle" type="checkbox"> Shuffle the songs</label>
-          <div id="problems" class="problems" hidden></div>
+    <ul id="side-list" class="side-list" aria-label="Stations"></ul>
+
+    <button id="nav-settings" class="nav-item settings-item" type="button">
+      <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6"/></svg>
+      <span>Settings</span>
+    </button>
+  </nav>
+
+  <div class="stage">
+    <div id="game-banner" class="notice" role="status" hidden>
+      <span class="dot" aria-hidden="true"></span>
+      The game is running. It reads stations only when it starts, so restart it to hear your changes.
+    </div>
+
+    <!-- Library -->
+    <main id="library" class="view">
+      <header class="lib-head">
+        <div>
+          <h1>Stations</h1>
+          <p id="lib-sub" class="sub"></p>
+        </div>
+        <button id="lib-new" class="btn ghost" type="button">
+          <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+          New station
+        </button>
+      </header>
+      <div id="lib-empty" class="empty" hidden>
+        <h2 id="empty-title">Make your first station</h2>
+        <p id="empty-text"></p>
+      </div>
+      <ul id="grid" class="grid" aria-label="Your stations"></ul>
+    </main>
+
+    <!-- Station page -->
+    <main id="station" class="view station" hidden>
+      <div class="scroller">
+        <header class="hero">
+          <canvas id="hero-wash" class="hero-wash" width="64" height="64" aria-hidden="true"></canvas>
+          <div class="hero-in">
+            <button id="back" class="back" type="button">
+              <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 5l-5 5 5 5"/></svg>
+              All stations
+            </button>
+            <div class="hero-row">
+              <label id="logo-drop" class="cover-pick" title="Choose a picture (PNG, JPG or WebP)">
+                <canvas id="sleeve" width="336" height="336" aria-hidden="true"></canvas>
+                <span class="cover-hint">
+                  <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 14.5l4-4 3 3 3-3.5 4 4.5"/><rect x="2.5" y="3.5" width="15" height="13" rx="1.5"/></svg>
+                  <span id="cover-hint-text">Choose picture</span>
+                </span>
+                <input id="logo-file" type="file" accept="image/png,image/jpeg,image/webp" class="vh">
+              </label>
+              <div class="hero-text">
+                <div class="name-wrap">
+                  <label for="name" class="vh-label">Station name</label>
+                  <input id="name" class="name" maxlength="40" placeholder="Name your station" autocomplete="off" spellcheck="false" aria-describedby="name-err name-count">
+                  <span id="name-count" class="count">0 / 40</span>
+                </div>
+                <p id="name-err" class="err" hidden>Give the station a name.</p>
+                <p id="hero-meta" class="hero-meta"></p>
+                <div class="hero-tools">
+                  <fieldset class="seg-field">
+                    <legend class="vh-label">Play order</legend>
+                    <div class="seg">
+                      <label><input type="radio" name="order" value="in_order" checked><span>In order</span></label>
+                      <label><input type="radio" name="order" value="shuffle"><span>Shuffle</span></label>
+                    </div>
+                  </fieldset>
+                  <button id="logo-choose" class="btn glass" type="button">Choose picture…</button>
+                  <button id="logo-remove" class="btn glass square" type="button" aria-label="Remove picture" title="Remove picture" hidden>
+                    <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M5.5 6l.8 10.5h7.4L14.5 6"/></svg>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <div class="page">
+          <div id="problems" class="alert" role="alert" hidden></div>
+
+          <section class="songs" aria-labelledby="songs-title">
+            <div class="songs-head">
+              <h2 id="songs-title">Songs</h2>
+              <span id="song-count" class="meta"></span>
+              <label class="btn ghost" id="add-label">
+                <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+                Add songs
+                <input id="add-songs" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.ogg,.opus,.flac,.wav" class="vh">
+              </label>
+            </div>
+            <p id="songs-err" class="err" hidden>Add at least one song.</p>
+
+            <div class="table-head" id="table-head" aria-hidden="true">
+              <span>#</span><span>Title</span><span>Artist</span><span class="r">Length</span><span></span>
+            </div>
+            <ol id="songs" class="song-list"></ol>
+
+            <div id="drop" class="drop">
+              <svg class="i big" viewBox="0 0 20 20" aria-hidden="true"><path d="M8 15.5V5l8-1.5v10"/><circle cx="6" cy="15.5" r="2"/><circle cx="14" cy="13.5" r="2"/></svg>
+              <p><strong>Drop music files here</strong></p>
+              <p class="hint">MP3, M4A, OGG, FLAC or WAV. Title and artist come from the files' tags, and you can change them here.</p>
+            </div>
+          </section>
+
+          <section class="danger-zone">
+            <div>
+              <h2>Delete station</h2>
+              <p class="hint">Removes the station from the mods folder. Your original music files are not touched.</p>
+            </div>
+            <button id="delete" class="btn danger" type="button">Delete station</button>
+          </section>
         </div>
       </div>
 
-      <div class="songs-bar">
-        <h2>Songs <span id="song-count" class="muted"></span></h2>
-        <label class="button">+ Add songs
-          <input id="add-songs" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.ogg,.opus,.flac,.wav" hidden>
-        </label>
-      </div>
-      <div id="drop-hint" class="drop-hint">Drop audio files here, or use "Add songs" (MP3, M4A, OGG, FLAC or WAV).</div>
-      <table id="songs">
-        <thead><tr><th>#</th><th>Title</th><th>Artist</th><th>Length</th><th></th></tr></thead>
-        <tbody></tbody>
-      </table>
+      <footer class="savebar">
+        <span id="status" class="status" role="status"></span>
+        <button id="cancel" class="btn ghost" type="button">Discard changes</button>
+        <button id="save" class="btn primary" type="button">Save station</button>
+      </footer>
+    </main>
 
-      <div class="actions">
-        <button id="delete" class="danger">Delete station</button>
-        <span id="status" class="muted"></span>
-        <button id="save" class="primary">Save station</button>
-      </div>
-    </section>
-  </main>
+    <!-- Settings -->
+    <main id="settings" class="view settings" hidden>
+      <header class="lib-head">
+        <div>
+          <h1>Settings</h1>
+          <p class="sub">Where Studio finds and saves your stations.</p>
+        </div>
+      </header>
+      <section class="setting">
+        <div class="setting-text">
+          <h2>Mods folder</h2>
+          <p id="mods-path" class="path">Not set</p>
+          <p id="mods-source" class="hint"></p>
+        </div>
+        <button id="change-mods" class="btn ghost" type="button">Change folder…</button>
+      </section>
+      <p class="hint settings-note">Stations are written to the <span class="code">radio</span> folder inside it, one folder per station. Your original music files are never changed.</p>
+    </main>
 
-  <div id="modal" class="modal" hidden>
-    <div class="box">
+    <div id="dropzone" class="dropzone" hidden>
+      <p id="dropzone-text">Drop to start a new station</p>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <div id="modal" class="confirm-wrap" hidden>
+    <div class="confirm" role="alertdialog" aria-modal="true" aria-labelledby="modal-text">
       <p id="modal-text"></p>
       <div class="row">
-        <button id="modal-no">Cancel</button>
-        <button id="modal-yes" class="danger">Delete</button>
+        <button id="modal-no" class="btn ghost" type="button">Cancel</button>
+        <button id="modal-yes" class="btn danger-solid" type="button">Delete</button>
       </div>
     </div>
   </div>

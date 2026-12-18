@@ -1,89 +1,189 @@
-// Slopcast Studio's window: the station list, the editor, and saving.
+// Slopcast Studio's window: the station library, the station page, settings, and saving.
 import { readTags, decode, loudnessGain, wav, logo, clock } from "./media.js";
+import { sleeveFor, drawSleeve, accentOf, APP_ACCENT } from "./sleeve.js";
 
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 
-/** The station being edited. tracks: {src: "existing"|"new", file?, blob?, title, artist, seconds, gain_db, kind?} */
+/** The station open on its page. tracks: {src: "existing"|"new", file?, blob?, title, artist, seconds, gain_db, kind?} */
 let current = null;
+/** Every station in the mods folder, with its cover (an image URL) and accent. */
 let stations = [];
 let busy = false;
+let mods = null;
+let view = "library";
 
-// ------------------------------------------------------------ start-up
+const ICON = {
+  up: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg>',
+  down: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 5v10M5.5 10.5L10 15l4.5-4.5"/></svg>',
+  remove: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>',
+  plus: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>',
+  folder: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 6V15a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V7.5A1.5 1.5 0 0 0 16 6h-6L8.5 4H4A1.5 1.5 0 0 0 2.5 5.5z"/></svg>',
+  trash: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M5.5 6l.8 10.5h7.4L14.5 6"/></svg>',
+  warn: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l7.5 13h-15z"/><path d="M10 8v3.5M10 14v.01"/></svg>',
+};
+
+const songs = (n) => `${n} song${n === 1 ? "" : "s"}`;
+const minutes = (sec) => {
+  const m = Math.round(sec / 60);
+  return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min`;
+};
+const setAccent = (el, a) => {
+  el.style.setProperty("--accent-h", a.h);
+  el.style.setProperty("--accent-s", `${a.s}%`);
+};
+
+// -------------------------------------------------------------- views
+
+function show(name) {
+  view = name;
+  for (const v of ["library", "station", "settings"]) $(v).hidden = v !== name;
+  $("nav-library").setAttribute("aria-current", String(name === "library" && "page"));
+  $("nav-settings").setAttribute("aria-current", String(name === "settings" && "page"));
+  markSide();
+}
+
+/** Leaves the station page, asking first when it has unsaved changes. */
+async function leave(then) {
+  if (busy) return;
+  if (view === "station" && current?.dirty && !(await ask("Leave this station without saving your changes?", "Discard changes"))) return;
+  if (view === "station") current = null;
+  await then();
+}
+
+// ------------------------------------------------------------ library
 
 async function start() {
+  await document.fonts.load("800 20px Archivo").catch(() => {});
   const boot = await invoke("bootstrap");
   showMods(boot.mods);
   $("game-banner").hidden = !boot.gameRunning;
   setInterval(async () => ($("game-banner").hidden = !(await invoke("game_running"))), 5000);
-  if (boot.mods) await refresh();
-  else await chooseMods("No mods folder was found. Choose VODKA's mods folder.");
+  await refresh();
 }
 
-function showMods(mods) {
-  const from = { chosen: "chosen here", launcher: "from the VODKA launcher", default: "VODKA's usual place" };
-  $("mods-path").textContent = mods ? `${mods.dir}\\radio (${from[mods.source] || mods.source})` : "not set";
+async function refresh() {
+  const list = mods ? await invoke("list_stations") : [];
+  stations = await Promise.all(list.map(async (s) => {
+    const canvas = await sleeveFor({ name: s.name, logo: s.logo });
+    return { ...s, cover: s.logo || canvas.toDataURL(), accent: accentOf(canvas, s.name) };
+  }));
+  renderLibrary();
+  renderSide();
 }
 
-async function chooseMods(note) {
+function renderLibrary() {
+  const n = stations.length;
+  $("lib-sub").textContent = !mods ? "No mods folder yet" : n ? `${n} station${n === 1 ? "" : "s"} in your mods folder` : "No stations yet";
+  $("nav-count").textContent = n || "";
+  $("lib-new").hidden = !n;
+  $("lib-empty").hidden = !!n;
+  $("empty-title").textContent = mods ? "Make your first station" : "First, find your mods folder";
+  $("empty-text").textContent = mods
+    ? "Pick a name, a picture and some of your own songs, or drop music files anywhere on this window. The station shows up in the game's station menu the next time the game starts."
+    : "Studio saves stations into VODKA's mods folder and couldn't find it on its own. Show it where the folder is, then make your first station.";
+
+  const grid = $("grid");
+  grid.replaceChildren();
+  for (const s of stations) {
+    const li = document.createElement("li");
+    const b = Object.assign(document.createElement("button"), { type: "button", className: "tile" });
+    setAccent(b, s.accent);
+    const bad = s.problems.length > 0;
+    b.setAttribute("aria-label", `${s.name}, ${songs(s.tracks)}${bad ? ", won't play until fixed" : ""}`);
+    b.innerHTML = `<span class="cover"><img alt="" draggable="false"></span>
+      <span class="tile-name"></span>
+      <span class="tile-meta${bad ? " bad" : ""}">${bad ? `${ICON.warn}Won't play until fixed` : songs(s.tracks)}</span>`;
+    b.querySelector("img").src = s.cover;
+    b.querySelector(".tile-name").textContent = s.name;
+    b.onclick = () => openStation(s.folder);
+    li.append(b);
+    grid.append(li);
+  }
+  const add = document.createElement("li");
+  add.innerHTML = mods
+    ? `<button type="button" class="tile add"><span class="cover">${ICON.plus}<span>New station</span></span>
+      <span class="tile-meta">or drop music files here</span></button>`
+    : `<button type="button" class="tile add first"><span class="cover">${ICON.folder}<span>Choose mods folder…</span></span>
+      <span class="tile-meta">VODKA's mods folder</span></button>`;
+  add.querySelector("button").onclick = () => (mods ? newStation() : chooseMods());
+  grid.append(add);
+  // An empty library still shows where the covers will go.
+  if (!n) {
+    if (mods) add.querySelector("button").classList.add("first");
+    for (let k = 0; k < 2; k++) grid.append(Object.assign(document.createElement("li"), { className: "slot", ariaHidden: "true", innerHTML: '<span class="cover"></span>' }));
+  }
+}
+
+function renderSide() {
+  const ul = $("side-list");
+  ul.replaceChildren();
+  for (const s of stations) {
+    const li = document.createElement("li");
+    const b = Object.assign(document.createElement("button"), { type: "button", className: "side-row" });
+    b.dataset.folder = s.folder;
+    setAccent(b, s.accent);
+    const bad = s.problems.length > 0;
+    b.innerHTML = `<img alt="" draggable="false"><span class="side-text"><span class="side-name"></span><span class="side-meta${bad ? " bad" : ""}">${bad ? "Won't play" : songs(s.tracks)}</span></span>`;
+    b.querySelector("img").src = s.cover;
+    b.querySelector(".side-name").textContent = s.name;
+    b.title = s.name;
+    b.onclick = () => openStation(s.folder);
+    li.append(b);
+    ul.append(li);
+  }
+  markSide();
+}
+
+function markSide() {
+  for (const b of $("side-list").querySelectorAll(".side-row")) {
+    const on = view === "station" && current?.folder === b.dataset.folder;
+    if (on) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  }
+}
+
+// ------------------------------------------------------------- settings
+
+function showMods(m) {
+  mods = m;
+  const from = { chosen: "Chosen here", launcher: "Found from the VODKA launcher", default: "VODKA's usual place" };
+  $("mods-path").textContent = m ? m.dir : "Not set";
+  $("mods-source").textContent = m ? from[m.source] || m.source : "Studio needs it to find and save stations.";
+  $("change-mods").textContent = m ? "Change folder…" : "Choose folder…";
+  $("change-mods").className = m ? "btn ghost" : "btn primary";
+}
+
+async function chooseMods() {
   const dialog = window.__TAURI__.dialog;
-  if (note) setStatus(note);
   const dir = dialog ? await dialog.open({ directory: true, title: "Choose VODKA's mods folder" }) : null;
   if (!dir) return;
   try {
     showMods(await invoke("choose_mods_dir", { path: dir }));
     await refresh();
+    toast("Mods folder changed.");
   } catch (e) {
-    setStatus(String(e), true);
+    toast(String(e), true);
   }
 }
 
-// --------------------------------------------------------- station list
+// ---------------------------------------------------------- station page
 
-async function refresh(select) {
-  stations = await invoke("list_stations");
-  const ul = $("stations");
-  ul.replaceChildren();
-  for (const s of stations) {
-    const li = document.createElement("li");
-    li.dataset.folder = s.folder;
-    const img = s.logo ? Object.assign(document.createElement("img"), { src: s.logo }) : Object.assign(document.createElement("div"), { className: "noimg" });
-    const text = document.createElement("div");
-    text.innerHTML = `<div class="name"></div><div class="sub"></div>`;
-    text.querySelector(".name").textContent = s.name;
-    text.querySelector(".sub").textContent = `${s.tracks} song${s.tracks === 1 ? "" : "s"}`;
-    if (s.problems.length) {
-      const bad = Object.assign(document.createElement("div"), { className: "bad", textContent: "Won't play: needs fixing" });
-      text.append(bad);
-    }
-    li.append(img, text);
-    li.onclick = () => guard(() => open(s.folder));
-    ul.append(li);
-  }
-  markSelected(select ?? current?.folder);
-  $("empty").hidden = !!current;
+function newStation(tracks = []) {
+  return leave(() => {
+    if (!mods) return show("settings");
+    current = { folder: null, base: {}, name: "", order: "in_order", logo: null, logoUrl: null, oldLogo: null, tracks, dirty: tracks.length > 0 };
+    showStation([]);
+    $("name").focus();
+  });
 }
 
-function markSelected(folder) {
-  for (const li of $("stations").children) li.classList.toggle("on", li.dataset.folder === folder);
+function openStation(folder) {
+  if (view === "station" && current?.folder === folder) return;
+  return leave(() => loadStation(folder));
 }
 
-/** Asks before leaving unsaved changes. */
-async function guard(then) {
-  if (busy) return;
-  if (current?.dirty && !(await ask("Leave this station without saving your changes?", "Leave"))) return;
-  await then();
-}
-
-// --------------------------------------------------------------- editor
-
-function newStation() {
-  current = { folder: null, base: {}, name: "", order: "in_order", logo: null, logoUrl: null, tracks: [], dirty: false };
-  showEditor([]);
-  $("name").focus();
-}
-
-async function open(folder) {
+async function loadStation(folder) {
   try {
     const l = await invoke("load_station", { folder });
     const s = l.station;
@@ -93,43 +193,97 @@ async function open(folder) {
       tracks: (s.tracks || []).map((t) => ({ src: "existing", file: t.file, title: t.title || "", artist: t.artist || "", seconds: t.seconds || 0, gain_db: t.gain_db || 0, kind: t.kind })),
       dirty: false,
     };
-    showEditor(l.problems);
+    showStation(l.problems);
   } catch (e) {
-    setStatus(String(e), true);
+    toast(String(e), true);
   }
 }
 
-function showEditor(problems) {
-  $("empty").hidden = true;
-  $("editor").hidden = false;
+function showStation(problems) {
+  const isNew = !current.folder;
   $("name").value = current.name;
-  $("shuffle").checked = current.order === "shuffle";
-  $("logo-img").removeAttribute("src");
-  if (current.logoUrl) $("logo-img").src = current.logoUrl;
-  $("logo-hint").hidden = !!current.logoUrl;
-  $("delete").hidden = !current.folder;
+  $("name").removeAttribute("aria-invalid");
+  $("name-err").hidden = $("songs-err").hidden = true;
+  document.querySelector(`input[name="order"][value="${current.order === "shuffle" ? "shuffle" : "in_order"}"]`).checked = true;
+  $("delete").closest(".danger-zone").hidden = isNew;
   const p = $("problems");
   p.hidden = !problems.length;
-  p.textContent = problems.length ? "The game leaves this station out until it's fixed: " + problems.join("; ") : "";
+  p.replaceChildren();
+  if (problems.length) {
+    p.innerHTML = ICON.warn;
+    const text = document.createElement("p");
+    text.append(Object.assign(document.createElement("strong"), { textContent: "The game leaves this station out until it's fixed. " }), problems.join("; ") + ".");
+    p.append(text);
+  }
+  nameCount();
+  paintCover();
   renderSongs();
-  setStatus("");
-  markSelected(current.folder);
+  dirtyState();
+  show("station");
+  $("station").querySelector(".scroller").scrollTop = 0;
 }
 
 function changed() {
   current.dirty = true;
-  setStatus("Unsaved changes");
+  dirtyState();
+}
+
+function dirtyState() {
+  const isNew = !current.folder;
+  setStatus(current.dirty ? "Unsaved changes" : isNew ? "Not saved yet" : "All changes saved");
+  $("station").classList.toggle("dirty", current.dirty);
+  $("cancel").textContent = isNew ? "Cancel" : "Discard changes";
+  $("cancel").disabled = !isNew && !current.dirty;
+}
+
+function nameCount() {
+  const n = $("name").value.length;
+  $("name-count").textContent = `${n} / 40`;
+  $("name-count").classList.toggle("full", n >= 40);
+}
+
+async function paintCover() {
+  if (!current) return;
+  const c = $("sleeve");
+  await drawSleeve(c, { name: $("name").value, logo: current.logoUrl });
+  const accent = current.logoUrl || $("name").value.trim() ? accentOf(c, $("name").value) : APP_ACCENT;
+  setAccent($("station"), accent);
+  // The wash keeps the cover's light and shape but takes the accent's hue, so it never paints a state colour.
+  const wash = $("hero-wash");
+  const w = wash.getContext("2d");
+  w.globalCompositeOperation = "source-over";
+  w.drawImage(c, 0, 0, wash.width, wash.height);
+  w.globalCompositeOperation = "color";
+  w.fillStyle = `hsl(${accent.h} ${accent.s}% 50%)`;
+  w.fillRect(0, 0, wash.width, wash.height);
+  w.globalCompositeOperation = "source-over";
+  $("logo-remove").hidden = !current.logoUrl;
+  $("cover-hint-text").textContent = current.logoUrl ? "Change picture" : "Choose picture";
+  $("logo-choose").textContent = current.logoUrl ? "Change picture…" : "Choose picture…";
+}
+
+function heroMeta() {
+  const n = current.tracks.length;
+  const total = current.tracks.reduce((s, t) => s + (t.seconds || 0), 0);
+  $("hero-meta").textContent = n ? `${songs(n)} · ${minutes(total)}` : "No songs yet";
 }
 
 function renderSongs() {
-  const body = $("songs").querySelector("tbody");
-  body.replaceChildren();
+  const list = $("songs");
+  list.replaceChildren();
   current.tracks.forEach((t, i) => {
-    const tr = document.createElement("tr");
-    if (t.src === "new") tr.className = "new";
-    tr.innerHTML = `<td class="n">${i + 1}</td><td><input class="t"></td><td><input class="a"></td><td class="len">${clock(t.seconds)}</td>
-      <td class="tools"><button class="up" title="Move up">↑</button> <button class="down" title="Move down">↓</button> <button class="rm" title="Remove">✕</button></td>`;
-    const title = tr.querySelector(".t"), artist = tr.querySelector(".a");
+    const li = document.createElement("li");
+    li.className = "song" + (t.src === "new" ? " new" : "");
+    li.innerHTML = `<span class="n">${i + 1}</span>
+      <input class="t" aria-label="Title of song ${i + 1}" placeholder="Title">
+      <input class="a" aria-label="Artist of song ${i + 1}" placeholder="Artist">
+      <span class="len">${clock(t.seconds)}</span>
+      <div class="tools">
+        <button class="btn icon up" type="button" aria-label="Move song ${i + 1} up">${ICON.up}</button>
+        <button class="btn icon down" type="button" aria-label="Move song ${i + 1} down">${ICON.down}</button>
+        <button class="btn icon rm" type="button" aria-label="Remove song ${i + 1}">${ICON.remove}</button>
+      </div>`;
+    const title = li.querySelector(".t"), artist = li.querySelector(".a");
     title.value = t.title;
     artist.value = t.artist;
     title.oninput = () => ((t.title = title.value), changed());
@@ -140,15 +294,29 @@ function renderSongs() {
       [current.tracks[i], current.tracks[j]] = [current.tracks[j], current.tracks[i]];
       changed();
       renderSongs();
+      list.children[j]?.querySelector(d < 0 ? ".up" : ".down")?.focus();
     };
-    tr.querySelector(".up").onclick = () => move(-1);
-    tr.querySelector(".down").onclick = () => move(1);
-    tr.querySelector(".rm").onclick = () => (current.tracks.splice(i, 1), changed(), renderSongs());
-    body.append(tr);
+    li.querySelector(".up").disabled = i === 0;
+    li.querySelector(".down").disabled = i === current.tracks.length - 1;
+    li.querySelector(".up").onclick = () => move(-1);
+    li.querySelector(".down").onclick = () => move(1);
+    li.querySelector(".rm").onclick = () => {
+      current.tracks.splice(i, 1);
+      changed();
+      renderSongs();
+      (list.children[Math.min(i, list.children.length - 1)]?.querySelector(".rm") || $("add-songs")).focus();
+    };
+    list.append(li);
   });
   const total = current.tracks.reduce((s, t) => s + (t.seconds || 0), 0);
-  $("song-count").textContent = current.tracks.length ? `${current.tracks.length} · ${clock(total)}` : "";
-  $("drop-hint").hidden = current.tracks.length > 0;
+  const n = current.tracks.length;
+  $("song-count").textContent = n ? `${n} · ${clock(total)}` : "";
+  $("table-head").hidden = !n;
+  const drop = $("drop");
+  drop.classList.toggle("compact", n > 0);
+  drop.querySelector("strong").textContent = n ? "Drop more music files anywhere on this window" : "Drop music files here";
+  if (n) $("songs-err").hidden = true;
+  heroMeta();
 }
 
 async function addSongs(files) {
@@ -172,7 +340,8 @@ async function addSongs(files) {
   busy = false;
   if (added) changed();
   renderSongs();
-  setStatus(failed.length ? `Not added (not audio this can read): ${failed.join(", ")}` : `${added} song${added === 1 ? "" : "s"} added. Save to keep them.`, failed.length > 0);
+  if (failed.length) setStatus(`Not added, not audio Studio can read: ${failed.join(", ")}`, true);
+  else setStatus(`${songs(added)} added. Save to keep them.`);
 }
 
 async function chooseLogo(file) {
@@ -180,12 +349,26 @@ async function chooseLogo(file) {
     const l = await logo(file);
     current.logo = l.bytes;
     current.logoUrl = l.url;
-    $("logo-img").src = l.url;
-    $("logo-hint").hidden = true;
     changed();
+    paintCover();
   } catch {
-    setStatus(`${file.name} is not an image this can read`, true);
+    setStatus(`${file.name} is not a picture Studio can read.`, true);
   }
+}
+
+function removeLogo() {
+  current.logo = null;
+  current.logoUrl = null;
+  current.oldLogo = null;
+  changed();
+  paintCover();
+}
+
+async function discard() {
+  if (busy || !current) return;
+  if (!current.folder) return leave(() => show("library"));
+  if (!(await ask("Discard your changes to this station?", "Discard changes"))) return;
+  await loadStation(current.folder);
 }
 
 // ----------------------------------------------------------------- save
@@ -193,10 +376,24 @@ async function chooseLogo(file) {
 async function save() {
   if (!current || busy) return;
   const name = $("name").value.trim();
-  if (!name) return setStatus("Give the station a name first.", true), $("name").focus();
-  if (!current.tracks.length) return setStatus("Add at least one song first.", true);
+  let bad = false;
+  if (!name) {
+    $("name").setAttribute("aria-invalid", "true");
+    $("name-err").hidden = false;
+    bad = true;
+  }
+  if (!current.tracks.length) {
+    $("songs-err").hidden = false;
+    bad = true;
+  }
+  if (bad) {
+    setStatus("Fix the marked fields to save.", true);
+    (name ? $("add-songs") : $("name")).focus();
+    return;
+  }
   busy = true;
-  $("save").disabled = true;
+  $("save").disabled = $("cancel").disabled = true;
+  $("station").setAttribute("aria-busy", "true");
   let token = null;
   try {
     token = await invoke("begin_save", { name, folder: current.folder });
@@ -212,6 +409,7 @@ async function save() {
     for (const [i, t] of current.tracks.entries()) {
       const file = `tracks/${String(i + 1).padStart(3, "0")}.wav`;
       setStatus(`Saving song ${i + 1} of ${current.tracks.length}…`);
+      $("save").textContent = `Saving ${i + 1}/${current.tracks.length}`;
       if (t.src === "existing") await invoke("keep_file", { token, from: t.file, to: file });
       else await send(token, file, wav(await decode(await t.blob.arrayBuffer())));
       const entry = { file, title: t.title.trim(), artist: t.artist.trim(), seconds: Math.round(t.seconds * 100) / 100 };
@@ -220,20 +418,25 @@ async function save() {
       tracks.push(entry);
     }
     // What the editor does not show (volume, the game object) is kept.
-    const station = { ...current.base, format: 1, name, order: $("shuffle").checked ? "shuffle" : "in_order", tracks };
+    const order = document.querySelector('input[name="order"]:checked').value;
+    const station = { ...current.base, format: 1, name, order, tracks };
     if (logoFile) station.logo = logoFile;
     else delete station.logo;
     const folder = await invoke("commit_save", { token, station: JSON.stringify(station) });
     token = null;
-    await refresh(folder);
-    await open(folder);
-    setStatus("Saved. The game picks it up the next time it starts.");
+    current.dirty = false;
+    await refresh();
+    await loadStation(folder);
+    toast("Saved. The game picks it up the next time it starts.");
   } catch (e) {
     if (token !== null) await invoke("cancel_save", { token });
     setStatus(`Not saved: ${e}`, true);
   } finally {
     busy = false;
     $("save").disabled = false;
+    $("save").textContent = "Save station";
+    $("station").removeAttribute("aria-busy");
+    if (current) dirtyState();
   }
 }
 
@@ -243,12 +446,13 @@ function send(token, path, bytes) {
 
 async function remove() {
   if (!current?.folder || busy) return;
-  if (!(await ask(`Delete "${current.name}" and its songs from the mods folder? Your original music files are not touched.`, "Delete"))) return;
+  if (!(await ask(`Delete "${current.name}" and its songs from the mods folder? Your original music files are not touched.`, "Delete station"))) return;
   try {
     await invoke("delete_station", { folder: current.folder });
     current = null;
-    $("editor").hidden = true;
     await refresh();
+    show("library");
+    toast("Station deleted.");
   } catch (e) {
     setStatus(String(e), true);
   }
@@ -259,15 +463,38 @@ async function remove() {
 function setStatus(text, bad = false) {
   const s = $("status");
   s.textContent = text;
-  s.style.color = bad ? "var(--danger)" : "";
+  s.title = text;
+  s.classList.toggle("bad", bad);
+}
+
+let toastTimer = 0;
+function toast(text, bad = false) {
+  const t = $("toast");
+  t.textContent = text;
+  t.classList.toggle("bad", bad);
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), bad ? 7000 : 4000);
 }
 
 function ask(text, yes) {
   return new Promise((done) => {
+    const back = document.activeElement;
     $("modal-text").textContent = text;
     $("modal-yes").textContent = yes;
     $("modal").hidden = false;
-    const end = (v) => (($("modal").hidden = true), done(v));
+    $("modal-no").focus();
+    const end = (v) => {
+      $("modal").hidden = true;
+      document.removeEventListener("keydown", keys, true);
+      back?.focus?.();
+      done(v);
+    };
+    const keys = (e) => {
+      if (e.key === "Escape") { e.stopPropagation(); end(false); }
+      if (e.key === "Tab") { e.preventDefault(); (document.activeElement === $("modal-no") ? $("modal-yes") : $("modal-no")).focus(); }
+    };
+    document.addEventListener("keydown", keys, true);
     $("modal-yes").onclick = () => end(true);
     $("modal-no").onclick = () => end(false);
   });
@@ -275,25 +502,63 @@ function ask(text, yes) {
 
 // ---------------------------------------------------------------- wiring
 
-$("new").onclick = $("new-2").onclick = () => guard(newStation);
-$("change-mods").onclick = () => guard(() => chooseMods());
-$("name").oninput = () => changed();
-$("shuffle").onchange = () => changed();
-$("logo-file").onchange = (e) => e.target.files[0] && chooseLogo(e.target.files[0]);
+$("new").onclick = () => newStation();
+$("lib-new").onclick = () => newStation();
+$("nav-library").onclick = $("back").onclick = () => leave(() => show("library"));
+$("nav-settings").onclick = () => leave(() => show("settings"));
+$("change-mods").onclick = chooseMods;
+
+$("cancel").onclick = discard;
+$("name").oninput = () => {
+  changed();
+  nameCount();
+  if ($("name").value.trim()) { $("name").removeAttribute("aria-invalid"); $("name-err").hidden = true; }
+  if (!current.logoUrl) paintCover();
+};
+for (const r of document.querySelectorAll('input[name="order"]')) r.onchange = () => changed();
+$("logo-file").onchange = (e) => (e.target.files[0] && chooseLogo(e.target.files[0]), (e.target.value = ""));
+$("logo-remove").onclick = removeLogo;
+$("logo-choose").onclick = () => $("logo-file").click();
 $("add-songs").onchange = (e) => (addSongs(e.target.files), (e.target.value = ""));
 $("save").onclick = save;
 $("delete").onclick = remove;
-document.addEventListener("dragover", (e) => (e.preventDefault(), document.body.classList.add("dragging")));
-document.addEventListener("dragleave", (e) => e.target === document.documentElement && document.body.classList.remove("dragging"));
-document.addEventListener("drop", (e) => {
+
+document.addEventListener("keydown", (e) => {
+  if (!$("modal").hidden) return;
+  if (e.key === "Escape" && view === "station") return leave(() => show("library"));
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && view === "station") {
+    e.preventDefault();
+    save();
+  }
+});
+
+// Files dropped on a station go into it; audio dropped anywhere else starts a new one.
+let dragDepth = 0;
+document.addEventListener("dragenter", (e) => {
+  if (![...(e.dataTransfer?.types || [])].includes("Files")) return;
+  dragDepth++;
+  $("dropzone-text").textContent = view === "station" ? "Drop to add to this station" : "Drop to start a new station";
+  $("dropzone").hidden = false;
+});
+document.addEventListener("dragover", (e) => e.preventDefault());
+document.addEventListener("dragleave", () => {
+  if (--dragDepth <= 0) { dragDepth = 0; $("dropzone").hidden = true; }
+});
+document.addEventListener("drop", async (e) => {
   e.preventDefault();
-  document.body.classList.remove("dragging");
+  dragDepth = 0;
+  $("dropzone").hidden = true;
   const files = [...e.dataTransfer.files];
   const image = files.find((f) => f.type.startsWith("image/"));
-  if (image && current) chooseLogo(image);
   const audio = files.filter((f) => !f.type.startsWith("image/"));
+  if (view !== "station") {
+    if (!audio.length || busy || !mods) return;
+    await newStation();
+    if (view !== "station") return;
+  }
+  if (image) chooseLogo(image);
   if (audio.length) addSongs(audio);
 });
 window.addEventListener("beforeunload", (e) => current?.dirty && e.preventDefault());
 
-start().catch((e) => setStatus(String(e), true));
+start().catch((e) => toast(String(e), true));
