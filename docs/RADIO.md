@@ -355,8 +355,17 @@ All are in `apps/slopcast/src/` and declared in `lib.rs`. The station's parts st
 | `radiologo.rs` | First logo-texture search (sorted key runs). It found nothing; superseded by the subagent's findings. | Obsolete |
 | **`radioslot.rs`** | **The new menu slot.** Unhides a hidden station (clears 0x10) and grows the name/logo array by one entry (the title's allocator, a pointer swap, then count\|capacity in one write) with a borrowed logo key. F11 toggles. `SLOT_AUTO` switches it on 15 s after the world loads and puts it back if a reload resets it. | **Working** |
 | **`radioplay.rs`** | **Bookkeeping.** Playlists (WAV, any rate), the live broadcast position, and a hook on the current-station native (which station is current, which car is ours). The separate WASAPI player and the Media muting of runs 13-25 were removed (2026-12-17). | **Working** |
-| **`radioengine.rs`** | **The audio, in the game's engine.** A hook on the Opus decoder's output step (`t+0x4e64b10`) writes our songs into our stations' decoders only (found each tick: station → track → sound → channel sounds → pcm source → decoder); a feeder thread keeps a two-second ring at 48 kHz; the song being heard is tracked for the menu text. | **Working** (runs 26-29) |
+| **`radioengine.rs`** | **The audio, in the game's engine.** A hook on the Opus decoder's output step (`t+0x4e64b10`) writes our songs into our stations' decoders only (found each tick: station → track → sound → channel sounds → pcm source → decoder); a feeder thread keeps a two-second ring at 48 kHz, reading each song a quarter second at a time (`radiopack::wav::Reader`) at the level its pack's `lufs` asks for; the song being heard is tracked for the menu text. See [How the engine plays a station](#how-the-engine-plays-a-station). | **Working** (runs 26-33) |
 | **`radiologohook.rs`** | **The logo.** Detours `image_from_key`, swaps keys (`LOGO_SWAP`), and with `LOGO_IMAGE` makes our texture once and draws it for the donor key. Counts calls per key into `radio-logo-calls.log` only with the probe on. | **Working** |
+
+### How the engine plays a station
+
+- **Which station is streamed:** the one in the player's car, as the game's current-station native names it (`radioplay::ours_on`). Our stations are menu stations, so traffic plays them too; streaming the first one found let a passing car's station win, and the player's went silent for about 10 s at a time (fixed 2026-12-18). With no recent answer from the native, the first station found is used.
+- **One packet per mix pass:** when two of the station's decoders run in the same 20 ms step (a car nearby on the same station), both get the same packet. Each taking its own ran the song at twice its speed. Calls within 18 ms of the last read count as the same step.
+- **Brief gaps:** while the game swaps a station's sounds, the walk can find no decoder for about 80 ms. The decoder fed before keeps getting our audio while it still runs the same stream and the game still names the station as on; after 1.5 s with no decoder the station is dropped and tuned in again.
+- **The game's own track changes** (every 3-4 minutes, as the hidden station's songs end): the game crossfades into its next track for about a second, and that track's decoders get silence, so our song dips briefly there and goes on, with nothing skipped. Feeding the incoming track as well was tried twice and dropped (see [Ruled out and dead ends](#ruled-out-and-dead-ends)).
+- **Opening a song:** a header read and one quarter second, about 1-2 ms; the next song is opened on its own thread before the current one ends. (Reading and measuring a whole WAV took about 490 ms, which cut the audio for up to 4 s.)
+- **Loudness:** Slopcast Studio measures each song (`radiopack::loudness`, ITU-R BS.1770) when a station is saved and writes `lufs`; for an older pack without it the mod measures the song itself, once, on a background thread.
 
 The rest of the mod:
 
@@ -391,14 +400,14 @@ tracks\01.wav    the audio, as the json lists it (the app converts MP3/OGG/FLAC/
   "order": "in_order",
   "tracks": [
     { "file": "tracks/01.wav", "title": "Example Song", "artist": "Example Artist",
-      "seconds": 213.5, "gain_db": 0.0, "kind": "song" }
+      "seconds": 213.5, "lufs": -14.2, "kind": "song" }
   ],
   "game": { "object": "5a9bf03c" }
 }
 ```
 
 - Required: `format`, `name` (max 40 characters), and `tracks` (at least 1, max 2000, each with a `file`).
-- **What the game shows:** the logo in the station menu, and the name plus each track's `artist` and `title` on the mod's now-playing panel. Only fields with a use are in the format (description, genre, album and year were dropped, 2026-12-16). In the creator app the user edits only the name, the logo, shuffle, and each song's title and artist (prefilled from the file's tags); `volume`, `gain_db` (loudness), `seconds`, `kind` and `game.object` are filled in or left out automatically.
+- **What the game shows:** the logo in the station menu, and the name plus each track's `artist` and `title` on the mod's now-playing panel. Only fields with a use are in the format (description, genre, album and year were dropped, 2026-12-16). In the creator app the user edits only the name, the logo, shuffle, and each song's title and artist (prefilled from the file's tags); `volume`, `lufs` (each song's loudness, measured when the station is saved; the mod brings every song to the game's level with it), `seconds`, `kind` and `game.object` are filled in or left out automatically. (A per-track `gain_db` existed until 2026-12-18; it stacked on the mod's own loudness match and was dropped. Old packs that still have it load fine, and the value is ignored.)
 - `order`: `in_order` or `shuffle`. A shuffle is fixed (seeded by the name), so the live broadcast stays where the clock says.
 - `kind`: `song`, `ident`, `advert` or `dj`. Everything plays in list order for now; the kinds are for interleaving rules later.
 - `game.object`: the hidden station object to take over. Leave it out and the mod picks one from its safe list.
@@ -506,6 +515,10 @@ The title's file used for static analysis is VODKA's cached copy, `%APPDATA%\app
 | 27 | Hook D with a test tone | **The game mixes our audio:** Media slider, muffling, ducking, pause, other cars all work. |
 | 28 | Our songs through the engine; the logo request hook | Songs play like a base station; level settled at -1.9 dB (0.8); **logos stay after tab switches** (our keys requested as the template's). |
 | 29 | Old player removed; text follows the heard song | Engine always on; the song text changes when the heard song changes and holds during a pause. |
+| 30 | Songs read in pieces, loudness from the pack (2026-12-18) | Tune-in opens a song in 0-6 ms (was about 490 ms; the 4 s cuts are gone). `gain_db` dropped: it stacked on the loudness match. |
+| 31 | The 10 s silences | Traffic on our stations: the first decoder found was a passing car's. Following the player's car station fixed it (18 min with no takeover). Swapping the hidden object (`6dea7657` for `1f512c01`) changed nothing, so the object was not the cause. |
+| 32 | Feeding the incoming track in a game track change | Shared packets sped the song up (8 ms window) and then echoed. Packets lined up by each decoder's queue sounded in step (handover within 2-7 ms), but the volume went low, high, low through the crossfade. Reverted: the incoming track is muted again (a short dip). |
+| 33 | Stopping the game's track changes | Not possible: our audio rides the hidden track's decoder, which stops when its file ends. `SKIP_RADIO_FORWARD` (`t+0x4bf9810`) only adds 300 s to every station's skip time (station `+0x3a8`, used by `t+0x2196e0`). |
 
 ---
 
@@ -522,6 +535,11 @@ The title's file used for static analysis is VODKA's cached copy, `%APPDATA%\app
 - **Scaleform movies for logos**: logos are plain textures wrapped by `image_make`.
 - **A faster cargo profile** (no LTO, incremental): proposed, and the user chose to keep fat-LTO release builds.
 - **Ghidra**: the user skipped it. Targeted live disassembly (`dis`) was enough.
+- **Feeding the incoming track of a game track change** (run 32):
+  - the same packets to both decoders echoed, because the game reads each decoder ahead by its own queue: an int16 ring at decoder `+0x100` (size `+0x10c`, regions `+0x138`, a region's fill in bytes at `+8`), 120 ms when full and normally 90-108 ms full. The incoming one fills its queue in a burst seconds before the crossfade;
+  - lining the packets up by that queue fixed the timing, but the game's fade curves do not add the same audio back to one level. The fade level was not in the track object, its sound or the sound's children.
+- **Stopping the game's track changes** (run 33): with no track change the hidden song's file still ends, its decoder stops, and so does our audio.
+- **A station object of our own** (a copy of a hidden one in the owner's list, which has room for 256): it would still play the donor's songs underneath, so it has the same track changes and dip. Not built.
 
 ---
 
@@ -539,16 +557,15 @@ The title's file used for static analysis is VODKA's cached copy, `%APPDATA%\app
 
 ## What is left to do
 
-Done since this list began: stand-alone start without the probe (run 17); addresses by signature (modsig `radio` group); safe hidden objects, given out to packs without `game.object` (`radiopack::free_object`); station packs in place of ini settings; several stations at once; each station's own name, song title and artist in the menu; audio through the game's engine, so muffling outside the car comes from the game (run 27); MP3, M4A, OGG and FLAC through Slopcast Studio, which converts to WAV; the research scripts copied to `apps/slopcast/tools/radio/`.
+Done since this list began: stand-alone start without the probe (run 17); addresses by signature (modsig `radio` group); safe hidden objects, given out to packs without `game.object` (`radiopack::free_object`); station packs in place of ini settings; several stations at once; each station's own name, song title and artist in the menu; audio through the game's engine, so muffling outside the car comes from the game (run 27); MP3, M4A, OGG and FLAC through Slopcast Studio, which converts to WAV; the research scripts copied to `apps/slopcast/tools/radio/`; faster tune-in, with songs read in pieces and loudness measured in Studio (run 30); the player's car station followed (run 31).
 
 Still open, roughly in order:
 
 1. **Auto-on after a save load that resets the radio**: every save loaded so far kept our state, so the code for a reset (`the title put its own radio state back`) is still untested. Also still to check: F11-off stays off across a load.
-2. **Faster tune-in**: the feeder reads the whole WAV before the first audio, so tuning in has a short gap. Read the header and the few seconds around the live position first and the rest in the background. (The next song is already read 20 s before the current one ends.) The station-changed event (`0x334fa1e99a0a0520`) could start this earlier than the current-station native does.
-3. **DJ, ident and advert interleaving**: tracks already carry `kind`; the mod plays everything in list order. Needs rules (for example an ident every N songs) and a way to mark a file's kind in the app.
-4. **One feeder per station**: the feeder streams one station at a time, so a second car on another of our stations hears silence.
-5. **Clean-up**: decide whether to drop the legacy ini station (`SLOPCAST_SLOT` with WAVs in `mods\radio\`) and the obsolete `radiologo.rs`; add tests for the engine's pure parts (the ring, the song-start marker).
-6. **After a game update**: signatures follow functions and globals, but the struct offsets (see [The modules](#the-modules)) are this build's and need a re-check.
+2. **DJ, ident and advert interleaving**: tracks already carry `kind`; the mod plays everything in list order. Needs rules (for example an ident every N songs) and a way to mark a file's kind in the app.
+3. **One feeder per station**: the feeder streams one station at a time, so a second car on another of our stations hears silence.
+4. **Clean-up**: decide whether to drop the legacy ini station (`SLOPCAST_SLOT` with WAVs in `mods\radio\`) and the obsolete `radiologo.rs`; add tests for the engine's pure parts (the ring, the song-start marker).
+5. **After a game update**: signatures follow functions and globals, but the struct offsets (see [The modules](#the-modules)) are this build's and need a re-check.
 
 ---
 
