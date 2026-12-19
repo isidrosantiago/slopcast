@@ -43,7 +43,8 @@ The code is this repository (`main`).
 | VODKA | The PC runtime that runs the console build of the game. It is installed at `%LOCALAPPDATA%\VODKA\`. **It is not modified**: no VODKA file is changed. |
 | The title | The game executable VODKA maps. It is RAGE-engine, and its code is addressed as `title+0xRVA`. The image base was `0x7ffa2bad0000` in every session, and `slopcast.log` logs it as "the title is at …". |
 | Title build | PE time stamp **`0x6af783d4`**. Every RVA in this file belongs to that build. The texture code checks the stamp before calling anything. |
-| Slopcast DLL | `apps/slopcast` builds `slopcast.dll`. It is installed as `mods\slopcast.dll` and runs inside the game process. The radio code is the `apps/slopcast/src/radio*.rs` files. |
+| Slopcast DLL | `apps/slopcast` builds `slopcast.dll`. Slopcast Studio's Game mod page (or `slopcast-setup`) installs it as `mods\slopcast.dll`, and it runs inside the game process. Its other files are in `mods\slopcast\`. The radio code is the `apps/slopcast/src/radio*.rs` files. |
+| Slopcast Studio | `slopcast-studio/`: makes the station packs and installs the mod (it carries `slopcast.dll`). Players get it with a Windows setup; see the README. |
 | Game memory model | The title uses a console address layout. Its own memory lives in **`0x1_0000_0000 .. 0x2_38c0_0000`**: about 1.1 GB of committed heap from `0x1_0020_0000`, then about 3.8 GB that VODKA reserves and commits on demand. Some title code keeps **32-bit pointer offsets**, so memory the title must use has to come from **its own allocator** (see [Allocator](#the-titles-allocator)). |
 | Script natives | The game's scripts call native handlers by 64-bit id. `crates/modsig` finds every handler by id, because each handler writes its own id on its probe path. In the DLL, `modsig::natives::Natives::scan` gives id → handler RVA. |
 | The DLL's script-thread tick | `front.rs` `dll_tick` runs on a game script thread, inside the mod's own PLAYER_PED_ID native hook (`hook.rs`). Anything that needs the title's thread-local allocator, or must run on a game thread, goes there. |
@@ -56,7 +57,9 @@ The code is this repository (`main`).
 
 | Path | Purpose |
 |---|---|
-| `%LOCALAPPDATA%\VODKA\mods\slopcast.dll` | The built DLL, copied from `target\release\slopcast.dll` |
+| `%LOCALAPPDATA%\VODKA\mods\slopcast.dll` | The DLL, installed by Studio or `slopcast-setup` (see [Test workflow](#test-workflow) for a build of your own) |
+| `%LOCALAPPDATA%\VODKA\mods\slopcast\slopcast.install.txt` | The record of the install, which Remove undoes |
+| `%LOCALAPPDATA%\VODKA\mods\slopcast\slopcast.log` | The mod's log, with the other `radio-*.log` files the switches produce |
 | `%LOCALAPPDATA%\VODKA\mods\slopcast\slopcast.ini` | The switches (below); `mods\slopcast.ini` beside the DLL is read when this one is missing |
 | `%LOCALAPPDATA%\VODKA\mods\slopcast\radio\` | The station packs; `mods\radio\` is read while this holds none (the older layout) |
 | `apps/slopcast/assets/radio-logo-256.png` / `-512.png` | The built-in logo's source (near-black square, a green dripping microphone on air, "SLOPCAST") |
@@ -112,15 +115,17 @@ What each line does:
 1. **Build:** `cargo build -p slopcast --release`.
    - This takes about 5–6 minutes, because the release profile uses `lto = "fat"`. The user chose to keep it that way.
    - It is much slower while the game is running.
-   - Run the tests with `cargo test -p slopcast --release radio` (20 radio tests at the time of writing).
-2. **Install, with the game closed** (process name `vodka`). Windows locks the DLL while the game runs. Copy the file and verify it:
+   - Run the tests with `cargo test -p slopcast --release radio` (28 radio tests at the time of writing).
+2. **Install, with the game closed** (process name `vodka`). Windows locks the DLL while the game runs. `slopcast-setup` in `target/release` installs the `slopcast.dll` beside it, and a second run updates it in place:
    ```bash
-   cp target/release/slopcast.dll "$LOCALAPPDATA/VODKA/mods/slopcast.dll"
-   cmp target/release/slopcast.dll "$LOCALAPPDATA/VODKA/mods/slopcast.dll"
+   EXE="<the game exe>"
+   target/release/slopcast-setup.exe install "$LOCALAPPDATA/VODKA" "$EXE"
+   target/release/slopcast-setup.exe verify  "$LOCALAPPDATA/VODKA" "$EXE"
    ```
-3. **Edit `slopcast.ini`.** It is read only at game start, so a change needs a restart.
+   Copying the DLL over by hand (`cp target/release/slopcast.dll "$LOCALAPPDATA/VODKA/mods/"`) also works; Studio's Game mod page then shows an update until it is installed through Studio again.
+3. **Edit `mods\slopcast\slopcast.ini`.** It is read only at game start, so a change needs a restart.
 4. **In game:** load story mode, get in a car, wait about 20–30 s (searches and auto-on run after the world loads), then test.
-5. **Read the logs** in the data folder: `slopcast.log`, then whichever `radio-*.log` the switches produce.
+5. **Read the logs** in `mods\slopcast\` (or `LARP_DATA_DIR` when set): `slopcast.log`, then whichever `radio-*.log` the switches produce.
 6. **Don't save** during experiments that write game memory.
 
 While the game is running, its memory can also be read from outside the process with the read-only tools in `target/radio-tools`. That is much faster than another in-game run.
@@ -370,7 +375,7 @@ All are in `apps/slopcast/src/` and declared in `lib.rs`. The station's parts st
 The rest of the mod:
 
 - `lib.rs` declares the modules and holds `DllMain`.
-- `front.rs` reads `slopcast.ini`, writes `slopcast.log`, waits for the title, resolves the addresses, starts `radio.rs` (and `radioprobe.rs` if asked for) and installs the hook. Its `dll_tick` calls `world::tick`, `radioslot::tick`, `radiologohook::tick` and `radioengine::tick`.
+- `front.rs` makes the mod's folder (`mods\slopcast\` beside the DLL), reads `slopcast.ini` there (or beside the DLL), writes `slopcast.log`, waits for the title, resolves the addresses, starts `radio.rs` (and `radioprobe.rs` if asked for) and installs the hook. Its `dll_tick` calls `world::tick`, `radioslot::tick`, `radiologohook::tick` and `radioengine::tick`.
 - `hook.rs` detours PLAYER_PED_ID: every call of it runs `addr::tick` and `dll_tick` on a script thread. It also has `call()`, which calls a native handler from there.
 - `addr.rs` resolves every `Addr` key through `crates/modsig` at start. The `base` group (the hook and the world watch) and the `radio` group must be complete or the mod stays off; the `probe` group (LOCK, COMMAND_LOCK) serves only the research probe.
 - `world.rs` decides when the world began (the player is placed and the game clock runs).
@@ -381,7 +386,7 @@ The rest of the mod:
 
 ## Station packs (format 1)
 
-The goal is user-made stations, as many as the game allows. A creator app writes them; the mod reads them. Both use **`crates/radiopack`** (types, checks, loader), so they always agree.
+The goal is user-made stations, as many as the game allows. Slopcast Studio writes them; the mod reads them. Both use **`crates/radiopack`** (types, checks, loader), so they always agree.
 
 A pack is one folder in the mod's folder, `mods\slopcast\radio\<station>\`:
 
@@ -414,7 +419,7 @@ tracks\01.wav    the audio, as the json lists it (the app converts MP3/OGG/FLAC/
 - Paths are relative to the pack and may not leave it. Unknown fields are ignored, so a newer app doesn't break an older mod. A newer `format` number is refused with a message saying so.
 - Problems come back as sentences (the app shows them, the mod logs them). A pack with missing files is skipped as a whole.
 
-**The creator app** (planned): a Tauri app like `launcher/`. It finds the mods folder through the launcher's `%APPDATA%\app.skuza.vodka\launcher-config.json` (`mods` next to `larpExe`, or `modsDir` when set), and on save copies the logo and the converted tracks into the pack. The user's originals are not moved.
+**Slopcast Studio** (`slopcast-studio/`, Tauri 2 with plain HTML/JS) is the creator app. It finds the mods folder through the launcher's `%APPDATA%\app.skuza.vodka\launcher-config.json` (`mods` next to `larpExe`, or `modsDir` when set), or one the user chooses, and on save converts the songs to WAV, measures their loudness and writes the pack into `mods\slopcast\radio\` (the older `mods\radio\` while that still holds the stations). The user's originals are not moved. Its Game mod page installs the mod it carries (`crates/slopcast-install`): it finds the game exe as the largest `.exe` in the launcher's `gameDir`, checks it with `modsig`, and installs, updates or removes `slopcast.dll`.
 
 ---
 
