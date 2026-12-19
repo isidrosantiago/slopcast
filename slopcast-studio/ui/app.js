@@ -49,7 +49,10 @@ function show(name) {
   $("nav-library").setAttribute("aria-current", String(name === "library" && "page"));
   $("nav-settings").setAttribute("aria-current", String(name === "settings" && "page"));
   $("nav-mod").setAttribute("aria-current", String(name === "modpage" && "page"));
-  if (name === "modpage" && !gameCheck && modStatus?.game) checkGame();
+  if (name === "modpage") {
+    localStorage.setItem("sawModPage", "1");
+    if (!gameCheck && modStatus?.game) checkGame();
+  }
   markSide();
 }
 
@@ -71,6 +74,8 @@ async function start() {
   setInterval(async () => setRunning(await invoke("game_running")), 5000);
   await refresh();
   await modRefresh();
+  // The first time, while the mod is not in the game yet, open on its page.
+  if (mods && !localStorage.getItem("sawModPage") && modStatus.state !== "installed") show("modpage");
 }
 
 async function refresh() {
