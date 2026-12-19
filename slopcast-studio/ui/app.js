@@ -267,7 +267,10 @@ async function installMod() {
   try {
     const done = await invoke("install_mod");
     const aside = done.some((l) => l.startsWith("Set aside"));
-    toast(`Slopcast is installed${aside ? ", and the old copy set aside" : ""}. Start the game to hear your stations.`);
+    const moved = done.some((l) => l.startsWith("Moved your stations"));
+    const what = done.some((l) => l.startsWith("Updated")) ? "updated" : "installed";
+    toast(`Slopcast is ${what}${aside ? ", the old copy set aside" : ""}${moved ? ", and your stations moved into its folder" : ""}. Start the game to hear your stations.`);
+    await refresh();
   } catch (e) {
     toast(String(e), true);
   } finally {

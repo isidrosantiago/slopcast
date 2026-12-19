@@ -15,8 +15,10 @@ pub struct Mods {
 }
 
 impl Mods {
+    /// The stations' folder, as the mod reads it (`slopcast\radio` in the
+    /// mods folder, or the older `radio` until an install moves it).
     pub fn radio_dir(&self) -> PathBuf {
-        self.dir.join("radio")
+        slopcast_install::radio_dir(&self.dir)
     }
 }
 
@@ -253,7 +255,8 @@ fn taken_objects(radio: &Path, except: Option<&Path>) -> Vec<u32> {
             serde_json::from_str::<radiopack::Station>(text.strip_prefix('\u{feff}').unwrap_or(&text)).ok()?.object()
         })
         .collect();
-    let ini = radio.parent().map(|m| m.join("slopcast.ini"));
+    // slopcast.ini in the mod's folder, or beside the DLL (older layout).
+    let ini = radio.ancestors().skip(1).take(2).map(|d| d.join("slopcast.ini")).find(|i| i.is_file());
     if let Some(slot) = ini.and_then(|i| std::fs::read_to_string(i).ok()).and_then(|t| ini_slot(&t)) {
         taken.push(slot);
     }

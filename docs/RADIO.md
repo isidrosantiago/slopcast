@@ -57,15 +57,15 @@ The code is this repository (`main`).
 | Path | Purpose |
 |---|---|
 | `%LOCALAPPDATA%\VODKA\mods\slopcast.dll` | The built DLL, copied from `target\release\slopcast.dll` |
-| `%LOCALAPPDATA%\VODKA\mods\slopcast.ini` | The switches (below) |
-| `%LOCALAPPDATA%\VODKA\mods\radio\*.wav` | The station's music, played in file-name order and looped |
+| `%LOCALAPPDATA%\VODKA\mods\slopcast\slopcast.ini` | The switches (below); `mods\slopcast.ini` beside the DLL is read when this one is missing |
+| `%LOCALAPPDATA%\VODKA\mods\slopcast\radio\` | The station packs; `mods\radio\` is read while this holds none (the older layout) |
 | `apps/slopcast/assets/radio-logo-256.png` / `-512.png` | The built-in logo's source (near-black square, a green dripping microphone on air, "SLOPCAST") |
 | `apps/slopcast/assets/radio-logo-256.rgba` | The logo as raw 256x256 RGBA rows, embedded in the DLL by `include_bytes!` |
 | `%APPDATA%\app.skuza.vodka\data\` | VODKA's data folder. `slopcast.log` and all the `radio-*.log` files are written here. |
 
 ### Working `slopcast.ini`
 
-The ini is optional: the DLL has `SLOPCAST_SLOT_AUTO=1` and `SLOPCAST_LOGO_SWAP=4565e7460cd71e92,718dc4e912037335` built in (`front.rs`, `DEFAULTS`), so a fresh install with station packs in `mods\radio\` needs no ini. A line in the ini overrides a default (`SLOPCAST_SLOT_AUTO=0`: stations only with F11; `SLOPCAST_LOGO_SWAP=off`: no template logo). The block below is the legacy ini station's setup; `SLOPCAST_LOGO_IMAGE` is no longer read.
+The ini is optional: the DLL has `SLOPCAST_SLOT_AUTO=1` and `SLOPCAST_LOGO_SWAP=4565e7460cd71e92,718dc4e912037335` built in (`front.rs`, `DEFAULTS`), so a fresh install with station packs in `mods\slopcast\radio\` needs no ini. A line in the ini overrides a default (`SLOPCAST_SLOT_AUTO=0`: stations only with F11; `SLOPCAST_LOGO_SWAP=off`: no template logo). The block below is the legacy ini station's setup; `SLOPCAST_LOGO_IMAGE` is no longer read.
 
 ```ini
 SLOPCAST_SLOT=5a9bf03c,fd094486
@@ -81,7 +81,7 @@ What each line does:
 
 - **`SLOT`** unhides the hidden station object `5a9bf03c` and gives it a name/logo entry. The entry borrows **`fd094486`**'s logo key, which is Thrillbilly Mud Club's, a logo nobody else draws.
 - **`SLOT_AUTO`** switches the slot on 15 s after the world loads, and keeps it on.
-- **`PLAY`** plays `mods\radio\*.wav` while that station is current, and mutes the game's Media volume meanwhile.
+- **`PLAY`** plays the `.wav` files directly in the radio folder while that station is current, and mutes the game's Media volume meanwhile.
 - **`LOGO_HOOK`, `LOGO_SWAP` and `LOGO_IMAGE`**:
   - draw our own logo texture wherever the menu asks for the donor's logo key;
   - fall back to The Vault's logo (`718dc4e912037335`) if our texture could not be made.
@@ -383,7 +383,7 @@ The rest of the mod:
 
 The goal is user-made stations, as many as the game allows. A creator app writes them; the mod reads them. Both use **`crates/radiopack`** (types, checks, loader), so they always agree.
 
-A pack is one folder in the launcher's mods folder, `mods\radio\<station>\`:
+A pack is one folder in the mod's folder, `mods\slopcast\radio\<station>\`:
 
 ```text
 station.json     the description below
@@ -564,7 +564,7 @@ Still open, roughly in order:
 1. **Auto-on after a save load that resets the radio**: every save loaded so far kept our state, so the code for a reset (`the title put its own radio state back`) is still untested. Also still to check: F11-off stays off across a load.
 2. **DJ, ident and advert interleaving**: tracks already carry `kind`; the mod plays everything in list order. Needs rules (for example an ident every N songs) and a way to mark a file's kind in the app.
 3. **One feeder per station**: the feeder streams one station at a time, so a second car on another of our stations hears silence.
-4. **Clean-up**: decide whether to drop the legacy ini station (`SLOPCAST_SLOT` with WAVs in `mods\radio\`) and the obsolete `radiologo.rs`; add tests for the engine's pure parts (the ring, the song-start marker).
+4. **Clean-up**: decide whether to drop the legacy ini station (`SLOPCAST_SLOT` with WAVs directly in the radio folder) and the obsolete `radiologo.rs`; add tests for the engine's pure parts (the ring, the song-start marker).
 5. **After a game update**: signatures follow functions and globals, but the struct offsets (see [The modules](#the-modules)) are this build's and need a re-check.
 
 ---

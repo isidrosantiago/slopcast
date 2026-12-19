@@ -42,7 +42,17 @@ slopcast-setup install <loader folder> <game exe>
 
 The loader folder is the one with `vodka.exe` (or `larp.exe`). The game exe is only read. A copy of the mod already in the mods folder (put there by hand) is set aside under a name the loader skips, so only one copy runs. `slopcast-setup remove <loader folder>` undoes the install.
 
-Station packs go in `mods\radio\`, one folder per station; Slopcast Studio writes them there. Settings go in `mods\slopcast.ini` as `SLOPCAST_*` lines; see [docs/RADIO.md](docs/RADIO.md).
+The loader loads only the `.dll` and `.asi` files at the top of the mods folder, so `slopcast.dll` sits there and everything else of Slopcast's is in a folder of its own beside it:
+
+```
+mods\slopcast.dll
+mods\slopcast\radio\<station>\     your stations; Slopcast Studio writes them here
+mods\slopcast\slopcast.ini          settings as SLOPCAST_* lines, optional; see docs/RADIO.md
+mods\slopcast\slopcast.log
+mods\slopcast\slopcast.install.txt  the record of the install
+```
+
+Earlier builds kept stations in `mods\radio\` and settings in `mods\slopcast.ini`. Installing moves them into `mods\slopcast\`, and until then the mod still reads them where they are.
 
 ## Music
 

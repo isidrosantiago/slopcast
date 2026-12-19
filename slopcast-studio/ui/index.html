@@ -171,7 +171,7 @@
         </div>
         <button id="change-mods" class="btn ghost" type="button">Change folder…</button>
       </section>
-      <p class="hint settings-note">Stations are written to the <span class="code">radio</span> folder inside it, one folder per station. Your original music files are never changed.</p>
+      <p class="hint settings-note">Stations are written to <span class="code">slopcast\radio</span> inside it, one folder per station. Your original music files are never changed.</p>
     </main>
 
     <!-- The mod -->
@@ -200,7 +200,7 @@
         </div>
         <button id="change-game" class="btn ghost" type="button">Choose exe…</button>
       </section>
-      <p class="hint settings-note">Studio checks that the mod can run on your game exe before it installs, and only reads the exe. It writes <span class="code">slopcast.dll</span> and a record of the install, <span class="code">slopcast.install.txt</span>, into the mods folder; Remove undoes exactly that and leaves your stations in place.</p>
+      <p class="hint settings-note">Studio checks that the mod can run on your game exe before it installs, and only reads the exe. It puts <span class="code">slopcast.dll</span> in the mods folder and everything else, your stations included, in <span class="code">slopcast</span> beside it. Remove takes out exactly what was installed and leaves your stations in place.</p>
     </main>
 
     <div id="dropzone" class="dropzone" hidden>

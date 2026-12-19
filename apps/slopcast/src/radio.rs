@@ -2,10 +2,10 @@
 //!
 //! Stations come from two places, read once at start:
 //!
-//! * **packs**: every `mods\radio\<folder>\station.json` (crates\radiopack,
+//! * **packs**: every `mods\slopcast\radio\<folder>\station.json` (crates\radiopack,
 //!   RADIO.md "Station packs"), with its logo and tracks;
 //! * the **legacy station**: with `SLOPCAST_SLOT=<station>,<from>` in
-//!   slopcast.ini, the `.wav` files directly in `mods\radio\`, with the
+//!   slopcast.ini, the `.wav` files directly in that radio folder, with the
 //!   built-in logo drawn for the key of `SLOPCAST_LOGO_SWAP`.
 //!
 //! Each station takes over one of the title's hidden station objects: the
@@ -82,15 +82,29 @@ pub fn is_made_up(key: u64) -> bool {
     key >> 32 == 0x5241_4449
 }
 
-/// The radio folder: `SLOPCAST_PLAY_DIR`, else `radio` beside the DLL.
+/// The radio folder: `SLOPCAST_PLAY_DIR`, else `radio` in the mod's folder
+/// (`mods\slopcast\radio`); while that holds no station and the older place
+/// beside the DLL (`mods\radio`) does, that one.
 fn radio_dir() -> PathBuf {
     let dir = std::env::var("SLOPCAST_PLAY_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("radio"));
-    if dir.is_absolute() { dir } else { std::env::var_os("SLOPCAST_DLL_DIR").map_or(dir.clone(), |d| PathBuf::from(d).join(&dir)) }
+    if dir.is_absolute() {
+        return dir;
+    }
+    let Some(home) = std::env::var_os("SLOPCAST_DIR").map(PathBuf::from) else { return dir };
+    let new = home.join(&dir);
+    match home.parent().map(|m| m.join(&dir)) {
+        Some(old) if !has_packs(&new) && has_packs(&old) => old,
+        _ => new,
+    }
+}
+
+fn has_packs(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|r| r.filter_map(Result::ok).any(|e| e.path().join(radiopack::FILE).is_file()))
 }
 
 /// There is something to play: the legacy slot is set, or a pack exists.
 pub fn wanted() -> bool {
-    crate::radioslot::wanted().is_some() || std::fs::read_dir(radio_dir()).is_ok_and(|r| r.filter_map(Result::ok).any(|e| e.path().join(radiopack::FILE).is_file()))
+    crate::radioslot::wanted().is_some() || has_packs(&radio_dir())
 }
 
 /// Every title address of the stations' parts, by name.

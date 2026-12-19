@@ -1,4 +1,11 @@
 //! The DLL's start: settings, log, the title, the addresses, the hook.
+//!
+//! The DLL sits directly in the loader's mods folder (the loader loads only
+//! the `.dll` and `.asi` files at its top); everything else of the mod's
+//! lives in a folder of its own beside it, `mods\slopcast\`: the stations
+//! (`radio\`), `slopcast.ini`, the log and the install record. An install
+//! from before that folder keeps working: its `slopcast.ini` and `radio\`
+//! beside the DLL are read when the folder has none.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -17,10 +24,15 @@ pub fn attach(module: usize) {
     if !first {
         return;
     }
-    let dir = dll_dir(module).unwrap_or_else(|| PathBuf::from("."));
-    apply_settings(&dir);
+    let dll = dll_dir(module).unwrap_or_else(|| PathBuf::from("."));
+    let dir = dll.join(FOLDER);
+    let _ = std::fs::create_dir_all(&dir);
+    apply_settings(&dir, &dll);
     let _ = std::thread::Builder::new().name("slopcast".into()).spawn(move || run(&dir));
 }
+
+/// The mod's own folder, beside the DLL.
+const FOLDER: &str = "slopcast";
 
 fn dll_dir(module: usize) -> Option<PathBuf> {
     crate::title::image_path(module).and_then(|p| p.parent().map(Path::to_path_buf))
@@ -36,14 +48,16 @@ fn dll_dir(module: usize) -> Option<PathBuf> {
 /// `SLOPCAST_LOGO_SWAP=off` turns the template off.
 const DEFAULTS: [(&str, &str); 2] = [("SLOPCAST_SLOT_AUTO", "1"), ("SLOPCAST_LOGO_SWAP", "4565e7460cd71e92,718dc4e912037335")];
 
-/// `slopcast.ini` beside the DLL: `NAME=value` lines for the mod's
-/// switches (`LARP_*`, `SLOPCAST_*`; `#` starts a comment), over
-/// [`DEFAULTS`]. A name already set in the environment keeps its value.
-fn apply_settings(dir: &Path) {
-    // The DLL's own folder, for the radio player's files (radioplay.rs).
-    let mut pairs: Vec<(String, String)> = vec![("SLOPCAST_DLL_DIR".to_owned(), dir.to_string_lossy().into_owned())];
+/// `slopcast.ini` in the mod's folder (else beside the DLL, where an older
+/// install kept it): `NAME=value` lines for the mod's switches (`LARP_*`,
+/// `SLOPCAST_*`; `#` starts a comment), over [`DEFAULTS`]. A name already
+/// set in the environment keeps its value.
+fn apply_settings(dir: &Path, dll: &Path) {
+    // The mod's folder, for the stations (radio.rs).
+    let mut pairs: Vec<(String, String)> = vec![("SLOPCAST_DIR".to_owned(), dir.to_string_lossy().into_owned())];
     pairs.extend(DEFAULTS.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
-    if let Ok(text) = std::fs::read_to_string(dir.join("slopcast.ini")) {
+    let ini = [dir, dll].iter().map(|d| d.join("slopcast.ini")).find(|p| p.is_file());
+    if let Some(text) = ini.and_then(|p| std::fs::read_to_string(p).ok()) {
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or("").trim();
             if let Some((k, v)) = line.split_once('=') {
@@ -66,7 +80,7 @@ fn apply_settings(dir: &Path) {
 
 /// Where the log, the per-save files and the panel dumps go: the loader's
 /// data folder when the environment names one (`LARP_DATA_DIR`: per test
-/// run in our harness), else the DLL's own folder.
+/// run in our harness), else the mod's folder.
 fn home(dir: &Path) -> PathBuf {
     std::env::var_os("LARP_DATA_DIR").map_or_else(|| dir.to_path_buf(), PathBuf::from)
 }
