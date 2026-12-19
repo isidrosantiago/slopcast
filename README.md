@@ -1,5 +1,7 @@
 # Slopcast
 
+**[slopcast.isidrosantiago.dev](https://slopcast.isidrosantiago.dev)**
+
 A radio mod: it adds your own stations to the game's in-car station menu. Songs play through the game's own audio engine, and the menu shows each station's logo, name, and the current song's title and artist.
 
 Slopcast is a DLL for the mods folder of VODKA, the PC runtime the game runs in. It finds every address it needs in your game exe by signature, so it doesn't depend on one exact build. **Slopcast Studio**, the app that comes with it, installs the mod and makes the stations from your own music.
