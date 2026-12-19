@@ -25,9 +25,21 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "publisher": "Slopcast",
+    "shortDescription": "Makes radio stations for the Slopcast game mod and installs the mod",
     "icon": [
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "./installer.nsh"
+      }
+    }
   }
 }

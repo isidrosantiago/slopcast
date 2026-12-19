@@ -250,7 +250,35 @@ fn radio_dir(app: &App) -> Reply<PathBuf> {
     store::find_mods(&app.settings).map(|m| m.radio_dir()).ok_or_else(|| "no mods folder: choose one first".into())
 }
 
+/// Studio's settings file, where Tauri keeps it (`app_config_dir`:
+/// the roaming app data folder, under tauri.conf.json's identifier).
+fn settings_file() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("app.slopcast.studio").join("settings.json"))
+}
+
+/// For the uninstaller (installer.nsh): `--remove-mod` takes out what
+/// Studio installed, `--delete-stations` deletes the stations too. Exit
+/// codes: 0 done (or nothing to do), 1 failed, 2 the game is running.
+fn uninstall(args: &[String]) -> i32 {
+    let Some(mods) = settings_file().and_then(|s| store::find_mods(&s)) else { return 0 };
+    if store::game_running() {
+        return 2;
+    }
+    let mut ok = true;
+    if args.iter().any(|a| a == "--remove-mod") && matches!(slopcast_install::state(&mods.dir, &[]), slopcast_install::State::Installed { .. }) {
+        ok &= slopcast_install::remove(&mods.dir).is_ok();
+    }
+    if args.iter().any(|a| a == "--delete-stations") {
+        ok &= slopcast_install::delete_stations(&mods.dir).is_ok();
+    }
+    if ok { 0 } else { 1 }
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--remove-mod" || a == "--delete-stations") {
+        std::process::exit(uninstall(&args));
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
