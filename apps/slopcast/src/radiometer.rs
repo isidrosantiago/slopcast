@@ -20,6 +20,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
+use radiopack::loudness::{Biquad, integrated, k_weighting, lufs};
+
 /// Whether the meter is on (`SLOPCAST_METER=1`).
 pub fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -41,45 +43,6 @@ pub fn publish(list: &[(usize, u32, bool)]) {
         m.store(u64::from(id) | (u64::from(first) << 32), Ordering::Relaxed);
         d.store(dec, Ordering::Relaxed);
     }
-}
-
-/// One biquad, transposed direct form II.
-#[derive(Clone, Copy)]
-pub(crate) struct Biquad {
-    b: [f64; 3],
-    a: [f64; 2],
-    z: [f64; 2],
-}
-
-impl Biquad {
-    pub(crate) fn run(&mut self, x: f64) -> f64 {
-        let y = self.b[0] * x + self.z[0];
-        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
-        self.z[1] = self.b[2] * x - self.a[1] * y;
-        y
-    }
-}
-
-/// BS.1770's K-weighting at `rate`: the head's shelf, then the high-pass
-/// (the standard's two filters from their analog prototypes, as
-/// libebur128 makes them; at 48 kHz they are the standard's coefficients).
-pub(crate) fn k_weighting(rate: u32) -> [Biquad; 2] {
-    let rate = f64::from(rate.max(8000));
-    let (f0, gain_db, q) = (1_681.974_450_955_533, 3.999_843_853_973_347, 0.707_175_236_955_419_6);
-    let k = (std::f64::consts::PI * f0 / rate).tan();
-    let vh = 10f64.powf(gain_db / 20.0);
-    let vb = vh.powf(0.499_666_774_154_541_6);
-    let a0 = 1.0 + k / q + k * k;
-    let shelf = Biquad {
-        b: [(vh + vb * k / q + k * k) / a0, 2.0 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0],
-        a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0],
-        z: [0.0; 2],
-    };
-    let (f0, q) = (38.135_470_876_024_44, 0.500_327_037_323_877_3);
-    let k = (std::f64::consts::PI * f0 / rate).tan();
-    let a0 = 1.0 + k / q + k * k;
-    let high_pass = Biquad { b: [1.0, -2.0, 1.0], a: [2.0 * (k * k - 1.0) / a0, (1.0 - k / q + k * k) / a0], z: [0.0; 2] };
-    [shelf, high_pass]
 }
 
 /// 100 ms at 48 kHz: the step of the 400 ms blocks (75% overlap).
@@ -113,10 +76,6 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-
-pub(crate) fn lufs(mean_square: f64) -> f64 {
-    if mean_square > 0.0 { -0.691 + 10.0 * mean_square.log10() } else { f64::NEG_INFINITY }
-}
 
 fn dbfs(peak: f32) -> f64 {
     if peak > 0.0 { 20.0 * f64::from(peak).log10() } else { f64::NEG_INFINITY }
@@ -175,18 +134,6 @@ pub fn measure(decoder: usize, samples: &[f32], channels: usize) {
         let short = s.subs.iter().sum::<f64>() / 30.0;
         s.window_short_max = s.window_short_max.max(short);
     }
-}
-
-/// The gated loudness of a station's blocks (BS.1770-4).
-pub(crate) fn integrated(blocks: &[f64]) -> Option<(f64, usize)> {
-    let absolute = 10f64.powf((-70.0 + 0.691) / 10.0);
-    let loud: Vec<f64> = blocks.iter().copied().filter(|&b| b > absolute).collect();
-    if loud.is_empty() {
-        return None;
-    }
-    let relative = loud.iter().sum::<f64>() / loud.len() as f64 / 10.0;
-    let kept: Vec<f64> = loud.into_iter().filter(|&b| b > relative).collect();
-    (!kept.is_empty()).then(|| (lufs(kept.iter().sum::<f64>() / kept.len() as f64), kept.len()))
 }
 
 /// One line per station that played since the last report.
@@ -252,15 +199,6 @@ mod tests {
         }
         let l = lufs(e / n as f64);
         assert!((l - 0.0).abs() < 0.1, "{l}");
-    }
-
-    #[test]
-    fn the_filters_at_48_khz_are_the_standards() {
-        let [shelf, high_pass] = k_weighting(48_000);
-        let want = [1.535_124_859_586_97, -2.691_696_189_406_38, 1.198_392_810_852_85, -1.690_659_293_182_41, 0.732_480_774_215_85];
-        let got = [shelf.b[0], shelf.b[1], shelf.b[2], shelf.a[0], shelf.a[1]];
-        assert!(want.iter().zip(got).all(|(w, g)| (w - g).abs() < 1e-9), "{got:?}");
-        assert!((high_pass.a[0] + 1.990_047_454_833_98).abs() < 1e-9 && (high_pass.a[1] - 0.990_072_250_366_21).abs() < 1e-9);
     }
 
     #[test]

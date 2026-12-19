@@ -231,6 +231,31 @@ pub(crate) fn ini_slot(text: &str) -> Option<u32> {
     u32::from_str_radix(value, 16).ok()
 }
 
+/// Measures the loudness of each track that comes without one (new songs,
+/// and the songs of a station saved before Studio measured them), a few
+/// at a time: the mod brings each song to the game's level with it
+/// instead of reading the whole song when it tunes in. A file that does
+/// not read is left without (the mod measures it, or reports it).
+fn measure_loudness(staging: &Path, station: &mut radiopack::Station) {
+    let mut todo: Vec<&mut radiopack::Track> = station.tracks.iter_mut().filter(|t| t.lufs.is_none()).collect();
+    if todo.is_empty() {
+        return;
+    }
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get()).min(8);
+    let per = todo.len().div_ceil(threads);
+    std::thread::scope(|s| {
+        for chunk in todo.chunks_mut(per) {
+            s.spawn(move || {
+                for t in chunk.iter_mut() {
+                    if let Some(path) = radiopack::path_of(staging, &t.file) {
+                        t.lufs = radiopack::loudness::measure_file(&path).ok().flatten().map(radiopack::loudness::rounded);
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Checks the staged pack with the mod's own checks, then puts it in
 /// place: as the station it replaces, or under a new folder named after
 /// it. Returns the folder's name.
@@ -251,6 +276,7 @@ pub fn commit(radio: &Path, staging: &Path, replaces: Option<&Path>, station: &s
             None => return fail(format!("all {} station places are taken: delete a station first", radiopack::SAFE_OBJECTS.len())),
         }
     }
+    measure_loudness(staging, &mut parsed);
     if let Err(e) = std::fs::write(staging.join(radiopack::FILE), parsed.to_json()) {
         return fail(format!("{} cannot be written: {e}", radiopack::FILE));
     }
@@ -327,6 +353,25 @@ mod tests {
     fn the_ini_station_object_is_read() {
         assert_eq!(ini_slot("SLOPCAST_PLAY=1\nSLOPCAST_SLOT=29fa37df,fd094486\n"), Some(0x29fa_37df));
         assert_eq!(ini_slot("SLOPCAST_SLOT_AUTO=1\n"), None);
+    }
+
+    #[test]
+    fn a_save_measures_the_songs_without_a_loudness() {
+        let radio = std::env::temp_dir().join(format!("slopcast-studio-lufs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&radio);
+        let (staging, _) = begin(&radio, "Loud", None).unwrap();
+        // A second of a 997 Hz sine at half scale (about -6 LUFS).
+        let data: Vec<u8> = (0..48_000).flat_map(|i| ((0.5 * (std::f64::consts::TAU * 997.0 * f64::from(i) / 48_000.0).sin() * 32767.0) as i16).to_le_bytes()).collect();
+        let song = radiopack::wav::make(1, 1, 48_000, 16, &data);
+        write(&staging, "tracks/001.wav", &song).unwrap();
+        write(&staging, "tracks/002.wav", &song).unwrap();
+        let json = r#"{"format":1,"name":"Loud","tracks":[{"file":"tracks/001.wav"},{"file":"tracks/002.wav","lufs":-20.0}]}"#;
+        commit(&radio, &staging, None, json).unwrap();
+        let s = radiopack::load(&radio.join("Loud")).unwrap();
+        std::fs::remove_dir_all(&radio).unwrap();
+        let measured = s.tracks[0].lufs.expect("measured");
+        assert!((measured + 6.0).abs() < 0.3, "{measured}");
+        assert_eq!(s.tracks[1].lufs, Some(-20.0), "a kept song's loudness is kept");
     }
 
     #[test]

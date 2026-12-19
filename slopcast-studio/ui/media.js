@@ -1,11 +1,9 @@
 // What the browser engine does for Slopcast Studio: song tags, decoding any
-// audio format it knows to PCM, loudness, WAV files, and the logo.
+// audio format it knows to PCM, WAV files, and the logo. (Loudness is
+// measured by the app when it saves: radiopack's loudness.rs.)
 
 /** The rate songs are saved at. */
 export const RATE = 44100;
-/** Loudness the songs are brought to (RMS, dBFS), and the most any song is changed. */
-const TARGET_DB = -10;
-const MAX_GAIN_DB = 12;
 
 // ---------------------------------------------------------------- tags
 
@@ -130,27 +128,6 @@ function mp4(b) {
 export async function decode(bytes) {
   const ctx = new OfflineAudioContext(2, 1, RATE);
   return await ctx.decodeAudioData(bytes.slice(0));
-}
-
-/** The gain (dB) that brings `audio` to the target loudness without clipping. */
-export function loudnessGain(audio) {
-  let sum = 0, count = 0, peak = 0;
-  const step = 4;
-  for (let c = 0; c < audio.numberOfChannels; c++) {
-    const d = audio.getChannelData(c);
-    for (let i = 0; i < d.length; i += step) {
-      const v = d[i];
-      sum += v * v;
-      count++;
-      const a = Math.abs(v);
-      if (a > peak) peak = a;
-    }
-  }
-  if (!count || sum === 0) return 0;
-  const rmsDb = 10 * Math.log10(sum / count);
-  let gain = Math.max(-MAX_GAIN_DB, Math.min(MAX_GAIN_DB, TARGET_DB - rmsDb));
-  if (peak > 0) gain = Math.min(gain, -20 * Math.log10(peak));
-  return Math.round(gain * 10) / 10;
 }
 
 /** `audio` as a 16-bit stereo WAV file. */

@@ -20,11 +20,16 @@
 //!   "order": "in_order",
 //!   "tracks": [
 //!     { "file": "tracks/01.wav", "title": "Example Song", "artist": "Example Artist",
-//!       "seconds": 213.5, "gain_db": 0.0, "kind": "song" }
+//!       "seconds": 213.5, "lufs": -14.2, "kind": "song" }
 //!   ],
 //!   "game": { "object": "5a9bf03c" }
 //! }
 //! ```
+//!
+//! `lufs` is the track's loudness as the creator app measured it when it
+//! saved the pack ([`loudness`]); the mod brings each song to the game's
+//! level with it, and measures a track that has none itself. (Packs from
+//! before then may carry a per-track `gain_db`: it is no longer read.)
 //!
 //! Only `format`, `name` and `tracks` (each with `file`) are required; what
 //! the game shows is the name, the logo, and each track's artist and title
@@ -38,6 +43,8 @@
 //! stereo, any rate): the creator app converts other formats when it saves.
 
 pub mod logo;
+pub mod loudness;
+pub mod wav;
 
 use std::path::{Component, Path, PathBuf};
 
@@ -119,15 +126,12 @@ pub struct Track {
     /// The length the app measured; the mod reads the file's own length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<f64>,
-    /// Loudness correction, -24..24 dB.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub gain_db: f32,
+    /// Integrated loudness (BS.1770, LUFS) of the file, measured when the
+    /// app saved it; none: silent, or not measured (the mod measures it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lufs: Option<f64>,
     #[serde(default)]
     pub kind: Kind,
-}
-
-fn is_zero(v: &f32) -> bool {
-    *v == 0.0
 }
 
 /// What a track is. The mod plays every kind in list order for now; the
@@ -225,8 +229,8 @@ impl Station {
             } else if !has_extension(&t.file, "wav") {
                 p.push(format!("track {n}: only .wav is played ({})", t.file));
             }
-            if !(-24.0..=24.0).contains(&t.gain_db) {
-                p.push(format!("track {n}: gain {} dB is outside -24..24", t.gain_db));
+            if t.lufs.is_some_and(|l| !(-100.0..=10.0).contains(&l)) {
+                p.push(format!("track {n}: loudness {} LUFS is outside -100..10", t.lufs.unwrap_or_default()));
             }
             if t.seconds.is_some_and(|s| !(s > 0.0 && s.is_finite())) {
                 p.push(format!("track {n}: its length is not a positive number"));
@@ -388,10 +392,10 @@ mod tests {
     #[test]
     fn problems_are_listed_together() {
         let e = Station::parse(r#"{"format": 1, "name": " ", "volume": 3, "logo": "logo.jpg",
-            "tracks": [{"file": "../x.wav"}, {"file": "a.mp3", "gain_db": 40}], "game": {"object": "xyz"}}"#)
+            "tracks": [{"file": "../x.wav"}, {"file": "a.mp3", "lufs": 40}], "game": {"object": "xyz"}}"#)
         .unwrap_err();
         let all = e.join(" | ");
-        for want in ["no name", "volume", "only .png", "inside the station", "only .wav", "gain", "game object"] {
+        for want in ["no name", "volume", "only .png", "inside the station", "only .wav", "loudness", "game object"] {
             assert!(all.contains(want), "{want} not in {all}");
         }
     }

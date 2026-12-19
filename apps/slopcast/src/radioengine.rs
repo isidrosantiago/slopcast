@@ -244,6 +244,40 @@ fn decoders(image: usize, handle: u64, out: &mut Vec<usize>) -> bool {
     found
 }
 
+/// The decoders fed before the current gap, with each one's stream number
+/// then.
+static LAST_FED: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
+static LAST_STREAM: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(usize::MAX) }; SLOTS];
+/// The station (index + 1) each of [`LAST_FED`] played.
+static LAST_STATION: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
+static IN_GAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A decoder's stream number (`+0x5b58`, as the output step reads it).
+fn stream_of(decoder: usize) -> usize {
+    u32_at(decoder + 0x5b58).map_or(usize::MAX, |s| s as usize)
+}
+
+/// From the hook, for a decoder neither fed nor muted: during a gap, one
+/// fed before it is fed on, as (slot, station + 1), while it still runs
+/// the stream it ran then (the game has not given it to another sound)
+/// and the game still names the station as the one on.
+fn gap_feed(decoder: usize) -> Option<(usize, usize)> {
+    if !IN_GAP.load(Ordering::Relaxed) || decoder == 0 {
+        return None;
+    }
+    let i = LAST_FED.iter().position(|d| d.load(Ordering::Relaxed) == decoder)?;
+    let stream = stream_of(decoder);
+    if LAST_STREAM[i].load(Ordering::Relaxed) != stream {
+        return None;
+    }
+    let station = LAST_STATION[i].load(Ordering::Relaxed);
+    let want = WANT.load(Ordering::Relaxed);
+    if station == 0 || station != want || crate::radioplay::ours_on() != Some(want - 1) {
+        return None;
+    }
+    Some((i, station))
+}
+
 /// Our stations' objects, with the station's index in `radio::stations()`.
 fn station_objects(image: usize) -> Vec<(usize, usize)> {
     let ours: Vec<u32> = crate::radio::stations().iter().map(|s| s.object).collect();
@@ -324,6 +358,14 @@ pub fn tick(image: usize) {
                 decoders(image, h, &mut mute);
             }
         }
+        // The next track: muted. The game crossfades into it (about a
+        // second), so the song dips there. Feeding it our audio was tried
+        // twice: the same packets echoed (the game reads each decoder ahead
+        // by its own queue, and the incoming one fills its queue in bursts);
+        // packets lined up by that queue sounded in step, but the game's
+        // fade curves do not add the same audio back to one level (the
+        // volume went low, high, low), and the fade level is not in the
+        // track or its sounds.
         if let Some(t) = track(0x28) {
             for off in [0x340, 0x348] {
                 if let Some(h) = u64_at(t + off) {
@@ -349,20 +391,40 @@ pub fn tick(image: usize) {
     // goes on). Another of our stations is taken at once.
     static SEEN_AT: AtomicU64 = AtomicU64::new(0);
     static LOST_AT: AtomicU64 = AtomicU64::new(0);
-    let found = stations.first().copied().unwrap_or(0);
+    // The station streamed: the one in the player's car, as the game's
+    // current-station native names it. Our stations are menu stations, so
+    // traffic plays them too: the first one with a decoder may be a passing
+    // car's, and streaming that one silenced the player's (the "10 s
+    // silences"). Without a recent answer from the native: the first found.
+    let found = match crate::radioplay::ours_on() {
+        Some(s) => stations.iter().copied().find(|&st| st == s + 1).unwrap_or(0),
+        None => stations.first().copied().unwrap_or(0),
+    };
     let current = WANT.load(Ordering::Relaxed);
     if found != 0 {
+        IN_GAP.store(false, Ordering::Relaxed);
         let lost = LOST_AT.swap(0, Ordering::Relaxed);
-        if lost != 0 && found == current {
+        // The game's own track changes make gaps of about 80 ms: only
+        // longer ones are worth a line.
+        if lost != 0 && found == current && now.saturating_sub(lost) >= 250 {
             tracing::info!("radio engine: our station's decoder was gone for {} ms; kept playing", now.saturating_sub(lost));
+        }
+        for (i, slot) in LAST_FED.iter().enumerate() {
+            let d = feed.get(i).copied().unwrap_or(0);
+            LAST_STREAM[i].store(if d == 0 { usize::MAX } else { stream_of(d) }, Ordering::Relaxed);
+            LAST_STATION[i].store(stations.get(i).copied().unwrap_or(0), Ordering::Relaxed);
+            slot.store(d, Ordering::Relaxed);
         }
         SEEN_AT.store(now, Ordering::Relaxed);
         WANT.store(found, Ordering::Relaxed);
     } else if current != 0 {
         if LOST_AT.load(Ordering::Relaxed) == 0 {
             LOST_AT.store(now, Ordering::Relaxed);
+            IN_GAP.store(true, Ordering::Relaxed);
         }
         if now.saturating_sub(SEEN_AT.load(Ordering::Relaxed)) >= KEEP_STATION_MS {
+            tracing::info!("radio engine: our station's decoder gone for {KEEP_STATION_MS} ms; station dropped, tuning in again when it is back");
+            IN_GAP.store(false, Ordering::Relaxed);
             LOST_AT.store(0, Ordering::Relaxed);
             WANT.store(0, Ordering::Relaxed);
         }
@@ -374,10 +436,12 @@ const KEEP_STATION_MS: u64 = 1500;
 
 /// In place of the decoder's output step.
 extern "C" fn opus_output(decoder: usize) -> usize {
-    let feed = FEED.iter().position(|s| decoder != 0 && s.load(Ordering::Relaxed) == decoder);
+    let feed = FEED.iter().position(|s| decoder != 0 && s.load(Ordering::Relaxed) == decoder).map(|i| (i, FEED_STATION[i].load(Ordering::Relaxed)));
     let mute = feed.is_none() && MUTE.iter().any(|s| decoder != 0 && s.load(Ordering::Relaxed) == decoder);
     if feed.is_some() || mute {
         write(decoder, feed);
+    } else if let Some(fed) = gap_feed(decoder) {
+        write(decoder, Some(fed));
     } else {
         PASSED.fetch_add(1, Ordering::Relaxed);
     }
@@ -423,49 +487,97 @@ fn output_buffer(decoder: usize) -> Option<(*mut f32, usize, usize)> {
     }
 }
 
-/// Our 20 ms (or silence) into the decoder's output buffer.
-fn write(decoder: usize, feed: Option<usize>) {
+/// The packet read from the ring last (interleaved stereo), its number, and
+/// when (µs); and per decoder the packet it got last. Every decoder fed in
+/// one mix pass gets the same packet: two of the station's decoders at once
+/// (a crossfade between tracks, a car nearby on the same station) must not
+/// each take their own, or the song would run at twice its speed.
+struct Packet {
+    samples: Vec<f32>,
+    seq: u64,
+    at_us: u64,
+    decoders: [(usize, u64); SLOTS],
+}
+
+static PACKET: std::sync::Mutex<Packet> = std::sync::Mutex::new(Packet { samples: Vec::new(), seq: 0, at_us: 0, decoders: [(0, 0); SLOTS] });
+
+/// A decoder reuses the last packet only within this long of its reading:
+/// under one packet (20 ms). The game does not run two streams' decoders
+/// back to back (8 ms was too short: in a crossfade each took its own
+/// packets and the song ran at twice its speed), but each runs once per
+/// 20 ms, so another decoder's call within 18 ms is the same step.
+const SAME_PASS_US: u64 = 18_000;
+
+fn now_us() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_micros() as u64
+}
+
+/// The next `frames` stereo frames from the ring into `out` (silence for
+/// what it lacks).
+fn read_ring(out: &mut Vec<f32>, frames: usize) {
+    let r = ring();
+    // The feeder started another station: drop what is left.
+    static SEEN: AtomicU64 = AtomicU64::new(0);
+    let epoch = r.epoch.load(Ordering::Acquire);
+    if SEEN.swap(epoch, Ordering::Relaxed) != epoch {
+        r.tail.store(r.head.load(Ordering::Acquire), Ordering::Release);
+    }
+    let tail = r.tail.load(Ordering::Relaxed);
+    let have = r.head.load(Ordering::Acquire) - tail;
+    let want = frames * 2;
+    if have < want {
+        STARVED.fetch_add(1, Ordering::Relaxed);
+    }
+    out.clear();
+    out.extend((0..want).map(|k| if k < have { f32::from_bits(r.buf[(tail + k) % RING_SAMPLES].load(Ordering::Relaxed)) } else { 0.0 }));
+    let read_to = tail + want.min(have);
+    r.tail.store(read_to, Ordering::Release);
+    // The listener now hears the song the feeder started there.
+    if read_to >= PENDING_AT.load(Ordering::Acquire) {
+        PENDING_AT.store(usize::MAX, Ordering::Relaxed);
+        PLAYING.store(PENDING.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+}
+
+/// Our 20 ms (or silence) into the decoder's output buffer; `feed`: its
+/// slot and station (+ 1), none: silence.
+fn write(decoder: usize, feed: Option<(usize, usize)>) {
     let Some((dst, frames, ch)) = output_buffer(decoder) else { return };
     // SAFETY: the decoder's output buffer for this step (its class checked
     // when published), as `output_buffer` found it.
     unsafe {
         // A fed decoder of another of our stations than the one streamed.
-        let feed = feed.filter(|&i| tone() || FEED_STATION[i].load(Ordering::Relaxed) == WANT.load(Ordering::Relaxed));
+        let feed = feed.filter(|&(_, station)| tone() || station == WANT.load(Ordering::Relaxed)).map(|(i, _)| i);
         match feed {
             Some(_) if !tone() => {
-                let r = ring();
-                // The feeder started another station: drop what is left.
-                static SEEN: AtomicU64 = AtomicU64::new(0);
-                let epoch = r.epoch.load(Ordering::Acquire);
-                if SEEN.swap(epoch, Ordering::Relaxed) != epoch {
-                    r.tail.store(r.head.load(Ordering::Acquire), Ordering::Release);
+                let mut p = PACKET.lock().unwrap_or_else(|e| e.into_inner());
+                let now = now_us();
+                // This decoder's entry (a new one takes the stalest).
+                let slot = p.decoders.iter().position(|&(d, _)| d == decoder).unwrap_or_else(|| {
+                    let i = (0..SLOTS).min_by_key(|&i| p.decoders[i].1).unwrap_or(0);
+                    p.decoders[i] = (decoder, 0);
+                    i
+                });
+                // Another decoder of this pass read a packet this one has
+                // not had: the same one; else the next from the ring.
+                let reuse = p.decoders[slot].1 != p.seq && p.seq != 0 && now.saturating_sub(p.at_us) < SAME_PASS_US && p.samples.len() == frames * 2;
+                if !reuse {
+                    let mut samples = std::mem::take(&mut p.samples);
+                    read_ring(&mut samples, frames);
+                    p.samples = samples;
+                    p.seq += 1;
+                    p.at_us = now;
                 }
-                let tail = r.tail.load(Ordering::Relaxed);
-                let have = r.head.load(Ordering::Acquire) - tail;
-                let want = frames * 2;
-                if have < want {
-                    STARVED.fetch_add(1, Ordering::Relaxed);
-                }
+                p.decoders[slot].1 = p.seq;
                 for f in 0..frames {
-                    let at = f * 2;
-                    let (l, rt) = if at + 1 < have {
-                        (f32::from_bits(r.buf[(tail + at) % RING_SAMPLES].load(Ordering::Relaxed)), f32::from_bits(r.buf[(tail + at + 1) % RING_SAMPLES].load(Ordering::Relaxed)))
-                    } else {
-                        (0.0, 0.0)
-                    };
+                    let (l, rt) = (p.samples[f * 2], p.samples[f * 2 + 1]);
                     if ch == 2 {
                         *dst.add(f * 2) = l;
                         *dst.add(f * 2 + 1) = rt;
                     } else {
                         *dst.add(f) = (l + rt) * 0.5;
                     }
-                }
-                let read_to = tail + want.min(have);
-                r.tail.store(read_to, Ordering::Release);
-                // The listener now hears the song the feeder started there.
-                if read_to >= PENDING_AT.load(Ordering::Acquire) {
-                    PENDING_AT.store(usize::MAX, Ordering::Relaxed);
-                    PLAYING.store(PENDING.load(Ordering::Relaxed), Ordering::Relaxed);
                 }
                 FED.fetch_add(1, Ordering::Relaxed);
             }
@@ -518,52 +630,93 @@ pub fn report() -> Option<String> {
     ))
 }
 
+/// Frames read from the song's file at a time (a quarter second at
+/// 48 kHz): the feeder reads the song as it plays it, never the whole file.
+const PIECE_FRAMES: usize = 12_000;
+
 /// Where the feeder is: the station, its playlist position, the song.
 struct Feed {
     station: usize,
     /// Index into the station's playlist (`radioplay::playlist_of`).
     entry: usize,
-    audio: crate::radioplay::Audio,
+    /// The song's file, read a piece at a time.
+    reader: radiopack::wav::Reader,
+    /// The frames read last, from frame `start` of the song (the last
+    /// frame of the piece before first, to interpolate across pieces).
+    piece: Vec<[f32; 2]>,
+    start: u64,
+    /// The song's frames (cut short at a read error) and their rate.
+    total: u64,
+    rate: u32,
     /// In the song's own frames.
     at: f64,
     level: f32,
+}
+
+impl Feed {
+    /// Frame `i` of the song (past the end: its last frame).
+    fn frame(&mut self, i: u64) -> [f32; 2] {
+        while i >= self.start + self.piece.len() as u64 {
+            if self.reader.position() >= self.total {
+                return self.piece.last().copied().unwrap_or([0.0; 2]);
+            }
+            let keep = self.piece.last().copied();
+            self.start = self.reader.position() - u64::from(keep.is_some());
+            self.piece.clear();
+            self.piece.extend(keep);
+            match self.reader.read(PIECE_FRAMES, &mut self.piece) {
+                Ok(n) if n > 0 => {}
+                Ok(_) => self.total = self.reader.position(),
+                Err(e) => {
+                    tracing::warn!("radio engine: a song stopped reading at {:.0} s: {e}", self.reader.position() as f64 / f64::from(self.rate));
+                    self.total = self.reader.position();
+                }
+            }
+        }
+        self.piece.get(i.saturating_sub(self.start) as usize).copied().unwrap_or([0.0; 2])
+    }
 }
 
 fn open(station: usize, entry: usize, at_seconds: f64) -> Option<Feed> {
     let list = crate::radioplay::playlist_of(station)?;
     let s = &crate::radio::stations()[station];
     let t = s.tracks.get(list.get(entry)?.0)?;
-    let bytes = std::fs::read(&t.path).ok()?;
-    let audio = match crate::radioplay::decode(&bytes) {
-        Ok(a) if !a.frames.is_empty() => a,
+    let mut reader = match radiopack::wav::Reader::open(&t.path) {
+        Ok(r) if r.header().frames() > 0 => r,
         Ok(_) => return None,
         Err(e) => {
             tracing::warn!("radio engine: {}: {e}", t.path.display());
             return None;
         }
     };
-    let at = at_seconds * f64::from(audio.rate);
+    let rate = reader.header().rate;
+    let total = reader.header().frames();
+    let at = (at_seconds * f64::from(rate)).clamp(0.0, (total - 1) as f64);
+    if let Err(e) = reader.seek(at as u64) {
+        tracing::warn!("radio engine: {}: {e}", t.path.display());
+        return None;
+    }
     // Level: the song brought to about the game's stations' loudness
     // (radiolevel.rs; the limiter in the feeder keeps its peaks under the
     // ceiling), times the station's volume (0.8, the packs' default, is
-    // the game's level) and the song's own gain. With the level stage off:
-    // the volume times the song's gain, as before (run 28: songs at full
+    // the game's level). With the level stage off: the song as it is
+    // times the volume, as before (run 28: songs at full
     // level were a bit louder than the game's stations; 0.8 sat between).
     let level = if crate::radiolevel::on() {
-        let loudness = crate::radiolevel::loudness(&audio.frames, audio.rate);
+        let (loudness, from) = crate::radiolevel::song_loudness(t);
         let gain = crate::radiolevel::song_gain(loudness);
         tracing::info!(
-            "radio level: {:?}: {} LUFS, {:+.1} dB to {} LUFS",
+            "radio level: {:?}: {} LUFS ({from}), {:+.1} dB to {} LUFS",
             t.title,
             loudness.map_or_else(|| "silent".to_owned(), |l| format!("{l:.1}")),
             20.0 * gain.log10(),
             crate::radiolevel::TARGET_LUFS
         );
-        gain * s.volume / crate::radiolevel::DEFAULT_VOLUME * t.gain
+        gain * s.volume / crate::radiolevel::DEFAULT_VOLUME
     } else {
-        s.volume * t.gain
+        s.volume
     };
-    Some(Feed { station, entry, audio, at, level })
+    Some(Feed { station, entry, start: at as u64, piece: Vec::with_capacity(PIECE_FRAMES + 1), reader, total, rate, at, level })
 }
 
 /// The station's live broadcast position now.
@@ -571,8 +724,9 @@ fn tune(station: usize) -> Option<Feed> {
     let list = crate::radioplay::playlist_of(station)?;
     let lengths: Vec<f64> = list.iter().map(|&(_, s)| s).collect();
     let (entry, seconds) = crate::radioplay::live_position(&lengths, crate::radioplay::clock_seconds());
+    let started = std::time::Instant::now();
     let f = open(station, entry, seconds)?;
-    tracing::info!("radio engine: {:?}: tuned in to {} at {seconds:.0} s", crate::radio::stations()[station].name, crate::radio::stations()[station].tracks[list[entry].0].title);
+    tracing::info!("radio engine: {:?}: tuned in ({} ms to open) to {} at {seconds:.0} s", crate::radio::stations()[station].name, started.elapsed().as_millis(), crate::radio::stations()[station].tracks[list[entry].0].title);
     Some(f)
 }
 
@@ -585,13 +739,35 @@ fn feeder() {
     let r = ring();
     let mut streaming = 0usize;
     let mut feed: Option<Feed> = None;
-    // The next song, read and decoded on its own thread before the current
-    // one ends, so a song change never waits on the disk.
+    // The next song, opened on its own thread before the current one ends
+    // (its first piece read, its loudness known), so a song change never
+    // waits on the disk.
     let mut next: Option<(usize, std::thread::JoinHandle<Option<Feed>>)> = None;
     // Across songs, new for each station tuned in.
     let mut limiter = crate::radiolevel::Limiter::new();
+    // A stretch of packets that found the ring empty: (when it began, the
+    // count then, when the last one came); logged once it ends.
+    let mut dry: Option<(std::time::Instant, u64, std::time::Instant)> = None;
+    let mut starved = STARVED.load(Ordering::Relaxed);
     loop {
         std::thread::sleep(std::time::Duration::from_millis(5));
+        let s = STARVED.load(Ordering::Relaxed);
+        let now = std::time::Instant::now();
+        if s != starved {
+            match &mut dry {
+                Some((_, _, last)) => *last = now,
+                None => dry = Some((now, starved, now)),
+            }
+            starved = s;
+        } else if let Some((began, from, last)) = dry
+            && now.duration_since(last).as_millis() >= 200
+        {
+            let ms = last.duration_since(began).as_millis() + 20;
+            if ms >= 100 {
+                tracing::info!("radio engine: the feed ran dry for about {ms} ms ({} packets of silence)", s - from);
+            }
+            dry = None;
+        }
         let want = WANT.load(Ordering::Relaxed);
         if want != streaming {
             streaming = want;
@@ -619,7 +795,7 @@ fn feeder() {
         let Some(f) = feed.as_mut() else { continue };
         let len = crate::radioplay::playlist_of(f.station).map_or(1, <[_]>::len).max(1);
         let following = (f.entry + 1) % len;
-        let left = (f.audio.frames.len() as f64 - f.at) / f64::from(f.audio.rate.max(1));
+        let left = (f.total as f64 - f.at) / f64::from(f.rate.max(1));
         if next.is_none() && left < PRELOAD_SECONDS {
             let station = f.station;
             next = std::thread::Builder::new().name("slopcast radio next".into()).spawn(move || open(station, following, 0.0)).ok().map(|h| (following, h));
@@ -631,7 +807,7 @@ fn feeder() {
             }
             let head = r.head.load(Ordering::Relaxed);
             for k in 0..960 {
-                if f.at as usize + 1 >= f.audio.frames.len() {
+                if f.at as u64 + 1 >= f.total {
                     // The next song of the playlist: the preloaded one,
                     // else read now.
                     let following = (f.entry + 1) % len;
@@ -648,15 +824,15 @@ fn feeder() {
                         None => f.at = 0.0,
                     }
                 }
-                let i = f.at as usize;
+                let i = f.at as u64;
                 let t = (f.at - i as f64) as f32;
-                let (a, b) = (f.audio.frames[i], f.audio.frames[(i + 1).min(f.audio.frames.len() - 1)]);
+                let (a, b) = (f.frame(i), f.frame(i + 1));
                 let l = (a[0] + (b[0] - a[0]) * t) * f.level;
                 let rt = (a[1] + (b[1] - a[1]) * t) * f.level;
                 let (l, rt) = if crate::radiolevel::on() { limiter.run(l, rt) } else { (l, rt) };
                 r.buf[(head + k * 2) % RING_SAMPLES].store(l.to_bits(), Ordering::Relaxed);
                 r.buf[(head + k * 2 + 1) % RING_SAMPLES].store(rt.to_bits(), Ordering::Relaxed);
-                f.at += f64::from(f.audio.rate) / f64::from(RATE);
+                f.at += f64::from(f.rate) / f64::from(RATE);
             }
             r.head.store(head + 1920, Ordering::Release);
         }
@@ -683,5 +859,32 @@ pub fn install(image: usize) {
     } else {
         let _ = std::thread::Builder::new().name("slopcast radio feed".into()).spawn(feeder);
         tracing::info!("radio engine: on, our songs into our stations' decoders (the game mixes them)");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_song_read_in_pieces_gives_every_frame_from_where_it_tunes_in() {
+        let frames = PIECE_FRAMES * 2 + 345;
+        let data: Vec<u8> = (0..frames).flat_map(|i| [((i % 30_000) as i16).to_le_bytes(), (-((i % 30_000) as i16)).to_le_bytes()].concat()).collect();
+        let path = std::env::temp_dir().join(format!("slopcast-engine-{}.wav", std::process::id()));
+        std::fs::write(&path, radiopack::wav::make(1, 2, 48_000, 16, &data)).unwrap();
+        let whole = radiopack::wav::decode(&std::fs::read(&path).unwrap()).unwrap().1;
+        let mut reader = radiopack::wav::Reader::open(&path).unwrap();
+        let from = 100u64;
+        reader.seek(from).unwrap();
+        let mut f = Feed { station: 0, entry: 0, total: reader.header().frames(), rate: 48_000, reader, piece: Vec::new(), start: from, at: from as f64, level: 1.0 };
+        for i in from..frames as u64 {
+            // As the feeder asks: each frame and the one after it.
+            assert_eq!(f.frame(i), whole[i as usize], "frame {i}");
+            let next = whole.get(i as usize + 1).copied().unwrap_or(whole[frames - 1]);
+            assert_eq!(f.frame(i + 1), next, "frame {} after {i}", i + 1);
+        }
+        assert_eq!(f.frame(frames as u64 + 10), whole[frames - 1], "past the end: the last frame");
+        drop(f);
+        std::fs::remove_file(&path).unwrap();
     }
 }

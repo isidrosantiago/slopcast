@@ -108,8 +108,10 @@ fn keep_file(app: State<'_, App>, token: u32, from: String, to: String) -> Reply
     store::keep(&replaces, &staging(&app, token)?, &from, &to)
 }
 
-/// Checks the save and puts it in place. Returns the station's folder.
-#[tauri::command]
+/// Checks the save, measures its new songs' loudness and puts it in place
+/// (off the window's thread: measuring takes a moment). Returns the
+/// station's folder.
+#[tauri::command(async)]
 fn commit_save(app: State<'_, App>, token: u32, station: String) -> Reply<String> {
     let (staging, replaces) = app.saves.lock().map_err(|_| "busy")?.open.remove(&token).ok_or("this save is no longer open")?;
     store::commit(&radio_dir(&app)?, &staging, replaces.as_deref(), &station)

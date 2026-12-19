@@ -4,7 +4,7 @@
 //! * Playlists: each station's tracks (a pack's, in its play order; the
 //!   legacy station's `.wav` files in name order) that read, with their
 //!   lengths; 16- or 24-bit PCM or 32-bit float WAV, mono or stereo, any
-//!   rate ([`decode`]).
+//!   rate (`radiopack::wav`).
 //! * Live: a station's position is the wall clock's seconds modulo its
 //!   playlist's length ([`live_position`]), so tuning in lands mid-song.
 //! * Which is ours: the title's "current station" native
@@ -63,6 +63,12 @@ pub(crate) fn now_on(handle: u64) -> Option<(usize, usize)> {
     Some((station, list[i].0))
 }
 
+/// Which of our stations (index into `radio::stations()`) the game's
+/// current-station native named in the last 400 ms.
+pub(crate) fn ours_on() -> Option<usize> {
+    current()
+}
+
 /// Which of our stations (index into `radio::stations()`) is the one
 /// playing now.
 fn current() -> Option<usize> {
@@ -109,76 +115,6 @@ extern "C" fn current_station(ctx: *mut Context) {
     }
 }
 
-/// A WAV file's audio as stereo frames, and its rate.
-pub(crate) struct Audio {
-    pub(crate) rate: u32,
-    pub(crate) frames: Vec<[f32; 2]>,
-}
-
-/// The format and where the samples are, from a WAV file's chunks:
-/// (channels, rate, bits, float, data offset, data length as declared; the
-/// bytes given may be only the file's start).
-pub(crate) fn wav_header(b: &[u8]) -> Result<(u16, u32, u16, bool, usize, usize), String> {
-    if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
-        return Err("not a WAV file".into());
-    }
-    let (mut fmt, mut data) = (None, None);
-    let mut at = 12;
-    while at + 8 <= b.len() {
-        let id = &b[at..at + 4];
-        let len = u32::from_le_bytes([b[at + 4], b[at + 5], b[at + 6], b[at + 7]]) as usize;
-        let body = at + 8;
-        if id == b"fmt " && len >= 16 && body + 16 <= b.len() {
-            let tag = u16::from_le_bytes([b[body], b[body + 1]]);
-            let channels = u16::from_le_bytes([b[body + 2], b[body + 3]]);
-            let rate = u32::from_le_bytes([b[body + 4], b[body + 5], b[body + 6], b[body + 7]]);
-            let bits = u16::from_le_bytes([b[body + 14], b[body + 15]]);
-            // WAVE_FORMAT_EXTENSIBLE: the sub format's first two bytes.
-            let tag = if tag == 0xfffe && len >= 26 && body + 26 <= b.len() { u16::from_le_bytes([b[body + 24], b[body + 25]]) } else { tag };
-            fmt = Some((tag, channels, rate, bits));
-        } else if id == b"data" {
-            data = Some((body, len));
-            break;
-        }
-        at = body + len + (len & 1);
-    }
-    let (tag, channels, rate, bits) = fmt.ok_or("no fmt chunk")?;
-    let (off, len) = data.ok_or("no data chunk")?;
-    let float = match (tag, bits) {
-        (1, 16 | 24) => false,
-        (3, 32) => true,
-        _ => return Err(format!("format {tag} with {bits} bits is not read (16/24-bit PCM or 32-bit float)")),
-    };
-    if channels == 0 || channels > 8 || rate < 8000 {
-        return Err(format!("{channels} channels at {rate} Hz is not read"));
-    }
-    Ok((channels, rate, bits, float, off, len))
-}
-
-/// Decodes a whole WAV file to stereo frames.
-pub(crate) fn decode(b: &[u8]) -> Result<Audio, String> {
-    let (channels, rate, bits, float, off, len) = wav_header(b)?;
-    let len = len.min(b.len().saturating_sub(off));
-    let width = usize::from(bits / 8);
-    let frame = width * usize::from(channels);
-    let sample = |s: &[u8]| -> f32 {
-        match (float, width) {
-            (true, _) => f32::from_le_bytes([s[0], s[1], s[2], s[3]]),
-            (false, 2) => f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0,
-            _ => (i32::from_le_bytes([0, s[0], s[1], s[2]]) >> 8) as f32 / 8_388_608.0,
-        }
-    };
-    let frames = b[off..off + len]
-        .chunks_exact(frame)
-        .map(|f| {
-            let l = sample(&f[0..width]);
-            let r = if channels > 1 { sample(&f[width..2 * width]) } else { l };
-            [l, r]
-        })
-        .collect();
-    Ok(Audio { rate, frames })
-}
-
 /// A track of a station's playlist: which of the station's tracks, and its
 /// length in seconds.
 struct Track {
@@ -197,13 +133,7 @@ pub(crate) fn wav_files(dir: &Path) -> Vec<PathBuf> {
 
 /// A WAV file's length, from its header.
 fn wav_seconds(path: &Path) -> Result<f64, String> {
-    // The file's start is enough for the header and the length.
-    let mut bytes = vec![0u8; 1 << 20];
-    let n = std::fs::File::open(path).and_then(|mut f| std::io::Read::read(&mut f, &mut bytes)).map_err(|e| e.to_string())?;
-    bytes.truncate(n);
-    let (channels, rate, bits, _, _, len) = wav_header(&bytes)?;
-    let frames = len / (usize::from(bits / 8) * usize::from(channels));
-    Ok(frames as f64 / f64::from(rate))
+    Ok(radiopack::wav::Reader::open(path)?.header().seconds())
 }
 
 /// A station's playlist: its tracks that read, with their lengths.
@@ -263,6 +193,7 @@ pub fn install(image: usize) {
         return;
     }
     let _ = LISTS.set(lists.iter().map(|l| l.iter().map(|t| (t.info, t.seconds)).collect()).collect());
+    crate::radiolevel::measure_missing();
     let at = image + CURRENT_STATION;
     // SAFETY: a native handler of the loaded image, named by its id; the
     // loader refuses displaced bytes it cannot move; the hook has the
@@ -276,44 +207,6 @@ pub fn install(image: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn wav(tag: u16, channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
-        let mut b = Vec::new();
-        b.extend_from_slice(b"RIFF");
-        b.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
-        b.extend_from_slice(b"WAVEfmt ");
-        b.extend_from_slice(&16u32.to_le_bytes());
-        b.extend_from_slice(&tag.to_le_bytes());
-        b.extend_from_slice(&channels.to_le_bytes());
-        b.extend_from_slice(&rate.to_le_bytes());
-        b.extend_from_slice(&(rate * u32::from(channels) * u32::from(bits / 8)).to_le_bytes());
-        b.extend_from_slice(&(channels * bits / 8).to_le_bytes());
-        b.extend_from_slice(&bits.to_le_bytes());
-        b.extend_from_slice(b"data");
-        b.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        b.extend_from_slice(data);
-        b
-    }
-
-    #[test]
-    fn sixteen_bit_stereo_and_mono_decode() {
-        let stereo = wav(1, 2, 44100, 16, &[0x00, 0x40, 0x00, 0xc0]);
-        let a = decode(&stereo).expect("decoded");
-        assert_eq!(a.rate, 44100);
-        assert_eq!(a.frames, vec![[0.5, -0.5]]);
-        let mono = wav(1, 1, 22050, 16, &[0x00, 0x40]);
-        assert_eq!(decode(&mono).expect("decoded").frames, vec![[0.5, 0.5]]);
-    }
-
-    #[test]
-    fn float_and_24_bit_decode_and_others_are_refused() {
-        let f = wav(3, 1, 48000, 32, &0.25f32.to_le_bytes());
-        assert_eq!(decode(&f).expect("decoded").frames, vec![[0.25, 0.25]]);
-        let s24 = wav(1, 1, 48000, 24, &[0x00, 0x00, 0x40]);
-        assert_eq!(decode(&s24).expect("decoded").frames, vec![[0.5, 0.5]]);
-        assert!(decode(&wav(1, 1, 48000, 8, &[0x80])).is_err());
-        assert!(decode(b"not a wav").is_err());
-    }
 
     #[test]
     fn the_live_position_wraps_through_the_playlist() {

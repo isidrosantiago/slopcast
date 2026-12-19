@@ -60,8 +60,8 @@ pub struct TrackInfo {
     pub path: PathBuf,
     pub title: String,
     pub artist: String,
-    /// Linear gain from the pack's `gain_db`.
-    pub gain: f32,
+    /// Its loudness (LUFS) as the pack gives it (Studio measures it).
+    pub lufs: Option<f64>,
 }
 
 static STATIONS: OnceLock<Vec<Station>> = OnceLock::new();
@@ -177,7 +177,7 @@ fn read_stations(radio: &Path) -> Vec<Station> {
             .into_iter()
             .map(|path| {
                 let title = path.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-                TrackInfo { path, title, artist: String::new(), gain: 1.0 }
+                TrackInfo { path, title, artist: String::new(), lufs: None }
             })
             .collect();
         let donor = std::env::var("SLOPCAST_LOGO_SWAP").ok().as_deref().and_then(crate::radiologohook::parse_swap).map(|(from, _)| from);
@@ -242,7 +242,7 @@ fn read_stations(radio: &Path) -> Vec<Station> {
             .into_iter()
             .filter_map(|i| {
                 let t = &station.tracks[i];
-                Some(TrackInfo { path: radiopack::path_of(&dir, &t.file)?, title: t.shown_title().to_owned(), artist: t.artist.trim().to_owned(), gain: 10f32.powf(t.gain_db / 20.0) })
+                Some(TrackInfo { path: radiopack::path_of(&dir, &t.file)?, title: t.shown_title().to_owned(), artist: t.artist.trim().to_owned(), lufs: t.lufs })
             })
             .collect();
         tracing::info!("radio: pack {folder:?}: {:?}, {} tracks, object {object:08x}", station.name, tracks.len());

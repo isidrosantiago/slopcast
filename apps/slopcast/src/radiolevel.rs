@@ -9,20 +9,22 @@
 //! peaks at -1.9 dBFS. Turning ours up by the 4 to 5 dB missing would take
 //! their peaks over full scale, hence the limiter.
 //!
-//! * [`song_gain`]: once per song, when it is read: its integrated
-//!   loudness (BS.1770, gated) and the gain that takes it to
-//!   [`TARGET_LUFS`], within +-[`MAX_GAIN_DB`]. The station's volume and
-//!   the song's own gain apply on top, the volume relative to the packs'
-//!   default 0.8 (so 0.8 is the game's level).
+//! * [`song_gain`]: once per song, when it is opened: its integrated
+//!   loudness (BS.1770, gated; the pack's `lufs`, which Studio measures
+//!   when it saves, else measured here: [`song_loudness`]) and the gain that takes it to
+//!   [`TARGET_LUFS`], within +-[`MAX_GAIN_DB`]. The station's volume applies
+//!   on top, relative to the packs' default 0.8 (so 0.8 is the game's
+//!   level).
 //! * [`Limiter`]: on the feeder's 48 kHz stereo, both channels linked:
 //!   5 ms lookahead, so the gain is down before a peak arrives and no
 //!   sample passes the ceiling ([`CEILING_DB`]); 120 ms release.
 //!
 //! `SLOPCAST_LEVEL=0` turns both off (the songs as they are, times the
-//! station's volume and the song's gain, as before).
+//! station's volume, as before).
 
-use std::collections::VecDeque;
-use std::sync::OnceLock;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 /// The loudness songs are brought to: about the middle of the game's
 /// stations.
@@ -43,26 +45,49 @@ pub(crate) fn on() -> bool {
     *ON.get_or_init(|| std::env::var("SLOPCAST_LEVEL").as_deref() != Ok("0"))
 }
 
-/// A song's integrated loudness in LUFS (None: silent).
-pub(crate) fn loudness(frames: &[[f32; 2]], rate: u32) -> Option<f64> {
-    let mut filters = [crate::radiometer::k_weighting(rate), crate::radiometer::k_weighting(rate)];
-    let sub = (rate as usize / 10).max(1);
-    let mut subs = Vec::with_capacity(frames.len() / sub + 1);
-    for chunk in frames.chunks(sub) {
-        let mut energy = 0.0;
-        for f in chunk {
-            for (c, filter) in filters.iter_mut().enumerate() {
-                let [s1, s2] = filter;
-                let y = s2.run(s1.run(f64::from(f[c])));
-                energy += y * y;
-            }
-        }
-        if chunk.len() == sub {
-            subs.push(energy / sub as f64);
-        }
+/// The tracks' loudness the mod measured itself (packs saved before
+/// Studio measured them, the legacy station), by file.
+static MEASURED: Mutex<Option<HashMap<PathBuf, Option<f64>>>> = Mutex::new(None);
+
+/// A track's integrated loudness in LUFS (None: silent) and where it came
+/// from: the pack's `lufs`, else measured here (once per file, read a
+/// second at a time; [`measure_missing`] does it ahead).
+pub(crate) fn song_loudness(track: &crate::radio::TrackInfo) -> (Option<f64>, &'static str) {
+    if let Some(l) = track.lufs {
+        return (Some(l), "from the pack");
     }
-    let blocks: Vec<f64> = subs.windows(4).map(|w| w.iter().sum::<f64>() / 4.0).collect();
-    crate::radiometer::integrated(&blocks).map(|(l, _)| l)
+    if let Some(known) = MEASURED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&track.path).copied()) {
+        return (known, "measured");
+    }
+    let l = match radiopack::loudness::measure_file(&track.path) {
+        Ok(l) => l,
+        Err(e) => {
+            tracing::warn!("radio level: {}: {e}", track.path.display());
+            None
+        }
+    };
+    MEASURED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(track.path.clone(), l);
+    (l, "measured now")
+}
+
+/// Measures, on a thread of its own, every track whose pack gave no
+/// loudness, so tuning in never waits on it.
+pub(crate) fn measure_missing() {
+    if !on() {
+        return;
+    }
+    let missing: Vec<&'static crate::radio::TrackInfo> = crate::radio::stations().iter().flat_map(|s| &s.tracks).filter(|t| t.lufs.is_none()).collect();
+    if missing.is_empty() {
+        return;
+    }
+    tracing::info!("radio level: {} track(s) have no loudness in their pack (save the station in Studio once to add it); measuring them", missing.len());
+    let _ = std::thread::Builder::new().name("slopcast radio level".into()).spawn(move || {
+        let started = std::time::Instant::now();
+        for t in &missing {
+            let _ = song_loudness(t);
+        }
+        tracing::info!("radio level: {} track(s) measured in {} ms", missing.len(), started.elapsed().as_millis());
+    });
 }
 
 /// The linear gain that takes a song of `loudness` LUFS to the target.
@@ -148,15 +173,6 @@ mod tests {
                 [v, v]
             })
             .collect()
-    }
-
-    #[test]
-    fn a_full_scale_sine_measures_about_0_lufs_at_both_rates() {
-        for rate in [44_100, 48_000] {
-            let l = loudness(&sine(997.0, 1.0, 5.0, rate), rate).expect("not silent");
-            assert!(l.abs() < 0.15, "{rate}: {l}");
-        }
-        assert!(loudness(&vec![[0.0; 2]; 48_000], 48_000).is_none());
     }
 
     #[test]

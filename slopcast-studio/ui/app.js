@@ -1,11 +1,11 @@
 // Slopcast Studio's window: the station library, the station page, settings, and saving.
-import { readTags, decode, loudnessGain, wav, logo, clock } from "./media.js";
+import { readTags, decode, wav, logo, clock } from "./media.js";
 import { sleeveFor, drawSleeve, accentOf, APP_ACCENT } from "./sleeve.js";
 
 const { invoke } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 
-/** The station open on its page. tracks: {src: "existing"|"new", file?, blob?, title, artist, seconds, gain_db, kind?} */
+/** The station open on its page. tracks: {src: "existing"|"new", file?, blob?, title, artist, seconds, lufs?, kind?} */
 let current = null;
 /** Every station in the mods folder, with its cover (an image URL) and accent. */
 let stations = [];
@@ -191,7 +191,7 @@ async function loadStation(folder) {
     current = {
       folder, base: s, name: s.name || "", order: s.order || "in_order",
       logo: null, logoUrl: l.logo, oldLogo: s.logo || null,
-      tracks: (s.tracks || []).map((t) => ({ src: "existing", file: t.file, title: t.title || "", artist: t.artist || "", seconds: t.seconds || 0, gain_db: t.gain_db || 0, kind: t.kind })),
+      tracks: (s.tracks || []).map((t) => ({ src: "existing", file: t.file, title: t.title || "", artist: t.artist || "", seconds: t.seconds || 0, lufs: t.lufs, kind: t.kind })),
       dirty: false,
     };
     showStation(l.problems);
@@ -332,7 +332,7 @@ async function addSongs(files) {
       const bytes = await file.arrayBuffer();
       const tags = readTags(bytes, file.name);
       const audio = await decode(bytes);
-      current.tracks.push({ src: "new", blob: file, title: tags.title, artist: tags.artist, seconds: audio.duration, gain_db: loudnessGain(audio) });
+      current.tracks.push({ src: "new", blob: file, title: tags.title, artist: tags.artist, seconds: audio.duration });
       added++;
     } catch {
       failed.push(file.name);
@@ -414,7 +414,8 @@ async function save() {
       if (t.src === "existing") await invoke("keep_file", { token, from: t.file, to: file });
       else await send(token, file, wav(await decode(await t.blob.arrayBuffer())));
       const entry = { file, title: t.title.trim(), artist: t.artist.trim(), seconds: Math.round(t.seconds * 100) / 100 };
-      if (t.gain_db) entry.gain_db = t.gain_db;
+      // A kept song's loudness stays; new songs are measured when it saves.
+      if (t.src === "existing" && typeof t.lufs === "number") entry.lufs = t.lufs;
       if (t.kind && t.kind !== "song") entry.kind = t.kind;
       tracks.push(entry);
     }
@@ -423,6 +424,7 @@ async function save() {
     const station = { ...current.base, format: 1, name, order, tracks };
     if (logoFile) station.logo = logoFile;
     else delete station.logo;
+    if (tracks.some((t) => t.lufs === undefined)) setStatus("Measuring the songs' loudness…");
     const folder = await invoke("commit_save", { token, station: JSON.stringify(station) });
     token = null;
     current.dirty = false;
