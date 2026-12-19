@@ -25,7 +25,13 @@
 
     <ul id="side-list" class="side-list" aria-label="Stations"></ul>
 
-    <button id="nav-settings" class="nav-item settings-item" type="button">
+    <button id="nav-mod" class="nav-item mod-item" type="button">
+      <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 7.5h13v8a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/><path d="M5 7.5l9-4"/><circle cx="12.5" cy="12" r="2"/><path d="M6 10.5h2.5M6 13.5h2.5"/></svg>
+      <span>Game mod</span>
+      <span id="nav-mod-state" class="nav-state"></span>
+    </button>
+
+    <button id="nav-settings" class="nav-item" type="button">
       <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6"/></svg>
       <span>Settings</span>
     </button>
@@ -49,6 +55,10 @@
           New station
         </button>
       </header>
+      <section id="lib-mod" class="mod-prompt" hidden>
+        <p id="lib-mod-text"></p>
+        <button id="lib-mod-go" class="btn primary" type="button">Install the mod…</button>
+      </section>
       <div id="lib-empty" class="empty" hidden>
         <h2 id="empty-title">Make your first station</h2>
         <p id="empty-text"></p>
@@ -162,6 +172,35 @@
         <button id="change-mods" class="btn ghost" type="button">Change folder…</button>
       </section>
       <p class="hint settings-note">Stations are written to the <span class="code">radio</span> folder inside it, one folder per station. Your original music files are never changed.</p>
+    </main>
+
+    <!-- The mod -->
+    <main id="modpage" class="view settings" hidden>
+      <header class="lib-head">
+        <div>
+          <h1>Game mod</h1>
+          <p class="sub">Slopcast plays your stations in the game. Studio installs it in the same mods folder your stations go to.</p>
+        </div>
+      </header>
+      <section class="setting mod-card">
+        <span id="mod-badge" class="mod-badge" aria-hidden="true"></span>
+        <div class="setting-text">
+          <h2 id="mod-title">Checking…</h2>
+          <p id="mod-text" class="hint"></p>
+        </div>
+        <button id="mod-remove" class="btn danger" type="button" hidden>Remove</button>
+        <button id="mod-install" class="btn primary" type="button" hidden>Install</button>
+      </section>
+      <section class="setting">
+        <div class="setting-text">
+          <h2>Game exe</h2>
+          <p id="game-path" class="path">Not found</p>
+          <p id="game-source" class="hint"></p>
+          <p id="game-check" class="check" role="status"></p>
+        </div>
+        <button id="change-game" class="btn ghost" type="button">Choose exe…</button>
+      </section>
+      <p class="hint settings-note">Studio checks that the mod can run on your game exe before it installs, and only reads the exe. It writes <span class="code">slopcast.dll</span> and a record of the install, <span class="code">slopcast.install.txt</span>, into the mods folder; Remove undoes exactly that and leaves your stations in place.</p>
     </main>
 
     <div id="dropzone" class="dropzone" hidden>

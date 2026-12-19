@@ -1929,6 +1929,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "modsig"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "muda"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3049,12 +3056,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "slopcast-install"
+version = "0.1.0"
+dependencies = [
+ "modsig",
+]
+
+[[package]]
 name = "slopcast-studio"
 version = "0.1.0"
 dependencies = [
  "radiopack",
  "serde",
  "serde_json",
+ "slopcast-install",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

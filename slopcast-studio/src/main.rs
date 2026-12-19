@@ -7,6 +7,10 @@
 //! loads stations, and writes them: a save goes to a staging folder first,
 //! is checked with the mod's own checks, and only then replaces the
 //! station's folder, so a failed save leaves the old station as it was.
+//!
+//! The Mod page installs the mod itself (crates/slopcast-install): Studio
+//! carries the mod's DLL (build.rs), checks the game exe the launcher names
+//! and writes the DLL into the same mods folder the stations go to.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -32,7 +36,19 @@ struct Saves {
 struct App {
     settings: PathBuf,
     saves: Mutex<Saves>,
+    /// The last check of a game exe, with the exe's size and time it was
+    /// made for: reading 100 MB again for every install is not needed.
+    checked: Mutex<Option<Checked>>,
 }
+
+/// A check, and the exe's path, size and time it is for.
+type Checked = (PathBuf, u64, Option<std::time::SystemTime>, slopcast_install::Check);
+
+/// The mod's DLL this Studio carries (build.rs).
+#[cfg(has_mod)]
+const MOD: Option<&[u8]> = Some(include_bytes!(env!("SLOPCAST_DLL_PATH")));
+#[cfg(not(has_mod))]
+const MOD: Option<&[u8]> = None;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,6 +140,112 @@ fn cancel_save(app: State<'_, App>, token: u32) {
     }
 }
 
+// ------------------------------------------------------------- the mod
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModStatus {
+    /// Whether this build of Studio carries the mod.
+    packaged: bool,
+    version: &'static str,
+    /// "notInstalled", "installed", "outdated" (an install of another
+    /// version), "other" (copies Studio did not put there), or "noMods".
+    state: &'static str,
+    files: Vec<String>,
+    game: Option<store::GameExe>,
+}
+
+#[tauri::command]
+fn mod_status(app: State<'_, App>) -> ModStatus {
+    use slopcast_install::State as S;
+    let (state, files) = match (store::find_mods(&app.settings), MOD) {
+        (None, _) => ("noMods", vec![]),
+        (Some(_), None) => ("notInstalled", vec![]),
+        (Some(m), Some(ours)) => match slopcast_install::state(&m.dir, ours) {
+            S::NotInstalled => ("notInstalled", vec![]),
+            S::Installed { current: true } => ("installed", vec![]),
+            S::Installed { current: false } => ("outdated", vec![]),
+            S::Other { files } => ("other", files),
+        },
+    };
+    ModStatus { packaged: MOD.is_some(), version: env!("CARGO_PKG_VERSION"), state, files, game: store::find_game_exe(&app.settings) }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GameCheck {
+    exe: PathBuf,
+    supported: bool,
+    verdict: String,
+    found: usize,
+    total: usize,
+    tested_build: bool,
+    missing: Vec<String>,
+}
+
+/// Checks the game exe (`path`: a newly chosen one, remembered when it is a
+/// game exe at all; else the one found before).
+#[tauri::command(async)]
+fn check_game(app: State<'_, App>, path: Option<String>) -> Reply<GameCheck> {
+    let exe = match path {
+        Some(p) => PathBuf::from(p),
+        None => store::find_game_exe(&app.settings).ok_or("Studio could not find the game exe: choose it")?.path,
+    };
+    let c = checked(&app, &exe)?;
+    if store::find_game_exe(&app.settings).is_none_or(|g| g.path != exe) {
+        store::choose_game_exe(&app.settings, exe)?;
+    }
+    Ok(GameCheck {
+        exe: c.exe.clone(),
+        supported: c.supported(),
+        verdict: c.verdict(),
+        found: c.found,
+        total: c.total,
+        tested_build: c.timestamp == slopcast_install::TESTED_BUILD,
+        missing: c.missing,
+    })
+}
+
+/// The check of `exe`, from the last one when the file has not changed.
+fn checked(app: &App, exe: &std::path::Path) -> Reply<slopcast_install::Check> {
+    let meta = std::fs::metadata(exe).map_err(|e| format!("Cannot read {}: {e}", exe.display()))?;
+    let key = (exe.to_path_buf(), meta.len(), meta.modified().ok());
+    if let Some((p, l, m, c)) = app.checked.lock().map_err(|_| "busy")?.as_ref()
+        && (p, *l, *m) == (&key.0, key.1, key.2)
+    {
+        return Ok(c.clone());
+    }
+    let c = slopcast_install::check(exe)?;
+    *app.checked.lock().map_err(|_| "busy")? = Some((key.0, key.1, key.2, c.clone()));
+    Ok(c)
+}
+
+/// Installs the mod Studio carries, or brings it up to date. Refused while
+/// the game runs (its files are in use) or when the game exe does not pass.
+#[tauri::command(async)]
+fn install_mod(app: State<'_, App>) -> Reply<Vec<String>> {
+    let ours = MOD.ok_or("This build of Studio carries no mod to install.")?;
+    let mods = store::find_mods(&app.settings).ok_or("No mods folder: choose one in Settings first.")?;
+    if store::game_running() {
+        return Err("Close the game first: its mods are in use while it runs.".into());
+    }
+    let exe = store::find_game_exe(&app.settings).ok_or("Studio could not find the game exe: choose it first.")?;
+    let c = checked(&app, &exe.path)?;
+    if !c.supported() {
+        return Err(c.verdict());
+    }
+    slopcast_install::install(&mods.dir, ours)
+}
+
+#[tauri::command(async)]
+fn remove_mod(app: State<'_, App>) -> Reply<Vec<String>> {
+    let mods = store::find_mods(&app.settings).ok_or("No mods folder.")?;
+    if store::game_running() {
+        return Err("Close the game first: its mods are in use while it runs.".into());
+    }
+    slopcast_install::remove(&mods.dir)
+}
+
 fn radio_dir(app: &App) -> Reply<PathBuf> {
     store::find_mods(&app.settings).map(|m| m.radio_dir()).ok_or_else(|| "no mods folder: choose one first".into())
 }
@@ -134,7 +256,7 @@ fn main() {
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             let _ = std::fs::create_dir_all(&dir);
-            app.manage(App { settings: dir.join("settings.json"), saves: Mutex::default() });
+            app.manage(App { settings: dir.join("settings.json"), saves: Mutex::default(), checked: Mutex::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -148,7 +270,11 @@ fn main() {
             write_file,
             keep_file,
             commit_save,
-            cancel_save
+            cancel_save,
+            mod_status,
+            check_game,
+            install_mod,
+            remove_mod
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");

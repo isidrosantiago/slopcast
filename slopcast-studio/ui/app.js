@@ -12,6 +12,11 @@ let stations = [];
 let busy = false;
 let mods = null;
 let view = "library";
+/** The mod's status (mod_status), the game exe's last check, and whether the game runs. */
+let modStatus = null;
+let gameCheck = null;
+let gameRunning = false;
+let modBusy = false;
 
 const ICON = {
   up: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V5M5.5 9.5L10 5l4.5 4.5"/></svg>',
@@ -21,6 +26,8 @@ const ICON = {
   folder: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 6V15a1.5 1.5 0 0 0 1.5 1.5h12a1.5 1.5 0 0 0 1.5-1.5V7.5A1.5 1.5 0 0 0 16 6h-6L8.5 4H4A1.5 1.5 0 0 0 2.5 5.5z"/></svg>',
   trash: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M5.5 6l.8 10.5h7.4L14.5 6"/></svg>',
   warn: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l7.5 13h-15z"/><path d="M10 8v3.5M10 14v.01"/></svg>',
+  check: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></svg>',
+  plug: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3v4M13 3v4M5 7h10v3a5 5 0 0 1-10 0zM10 15v2.5"/></svg>',
 };
 
 const songs = (n) => `${n} song${n === 1 ? "" : "s"}`;
@@ -38,9 +45,11 @@ const setAccent = (el, a) => {
 
 function show(name) {
   view = name;
-  for (const v of ["library", "station", "settings"]) $(v).hidden = v !== name;
+  for (const v of ["library", "station", "settings", "modpage"]) $(v).hidden = v !== name;
   $("nav-library").setAttribute("aria-current", String(name === "library" && "page"));
   $("nav-settings").setAttribute("aria-current", String(name === "settings" && "page"));
+  $("nav-mod").setAttribute("aria-current", String(name === "modpage" && "page"));
+  if (name === "modpage" && !gameCheck && modStatus?.game) checkGame();
   markSide();
 }
 
@@ -58,9 +67,10 @@ async function start() {
   await document.fonts.load("800 20px Archivo").catch(() => {});
   const boot = await invoke("bootstrap");
   showMods(boot.mods);
-  $("game-banner").hidden = !boot.gameRunning;
-  setInterval(async () => ($("game-banner").hidden = !(await invoke("game_running"))), 5000);
+  setRunning(boot.gameRunning);
+  setInterval(async () => setRunning(await invoke("game_running")), 5000);
   await refresh();
+  await modRefresh();
 }
 
 async function refresh() {
@@ -146,6 +156,142 @@ function markSide() {
 
 // ------------------------------------------------------------- settings
 
+// -------------------------------------------------------------- the mod
+
+function setRunning(on) {
+  if (on === gameRunning) return;
+  gameRunning = on;
+  $("game-banner").hidden = !on;
+  renderMod();
+}
+
+async function modRefresh() {
+  modStatus = await invoke("mod_status");
+  renderMod();
+}
+
+/** What each state says, on the page, in the sidebar and above the library. */
+function modWords(st) {
+  const v = modStatus.version;
+  switch (st.state) {
+    case "noMods":
+      return { title: "Choose your mods folder first", text: "Studio installs the mod in the mods folder your stations go to.", nav: "", prompt: null };
+    case "installed":
+      return { title: "Installed", text: `Slopcast ${v} is in your mods folder. The game loads it when it starts.`, nav: "ok", prompt: null };
+    case "outdated":
+      return { title: "An update is ready", text: `The mod in your mods folder isn't the one that comes with this Studio (${v}). Update it to get the latest fixes.`, nav: "Update", act: "Update", prompt: "A newer <strong>Slopcast</strong> comes with this Studio." };
+    case "other":
+      return { title: "A copy Studio didn't install", text: `${st.files.join(" and ")} is already in the mods folder, put there by hand. Installing sets it aside (renamed, so the game skips it) and puts Slopcast ${v} in its place.`, nav: "Off", act: "Install", prompt: "Your mods folder has a copy of <strong>Slopcast</strong> that Studio didn't install." };
+    default:
+      return { title: "Not installed", text: "The game won't play your stations until the mod is installed.", nav: "Off", act: "Install", prompt: "<strong>Slopcast isn't installed</strong>, so the game won't play these stations yet." };
+  }
+}
+
+function renderMod() {
+  if (!modStatus) return;
+  const st = modStatus;
+  const w = modWords(st);
+  const ok = st.state === "installed";
+
+  // Sidebar and library.
+  const nav = $("nav-mod-state");
+  nav.className = "nav-state" + (w.nav === "ok" ? " ok" : w.nav === "Update" ? " note" : w.nav ? " bad" : "");
+  nav.textContent = w.nav === "ok" ? "" : w.nav;
+  $("nav-mod").title = w.title;
+  $("lib-mod").hidden = !w.prompt || !mods;
+  if (w.prompt) $("lib-mod-text").innerHTML = w.prompt;
+  $("lib-mod-go").textContent = `${w.act || "Install"} the mod…`;
+
+  // The page.
+  const badge = $("mod-badge");
+  badge.className = "mod-badge" + (ok ? " ok" : st.state === "notInstalled" || st.state === "other" ? " bad" : "");
+  badge.innerHTML = ok ? ICON.check : st.state === "outdated" ? ICON.up : ICON.plug;
+  $("mod-title").textContent = st.packaged ? w.title : "This build of Studio carries no mod";
+  $("mod-text").textContent = st.packaged ? w.text : "Build the mod first (cargo build --release at the top of the repository), then build Studio again.";
+  if (st.packaged && gameRunning && w.act) $("mod-text").textContent += " Close the game first.";
+
+  const install = $("mod-install");
+  install.hidden = !w.act && st.state !== "noMods";
+  install.textContent = st.state === "noMods" ? "Choose folder…" : modBusy ? "Working…" : w.act || "Install";
+  const passes = gameCheck?.supported && gameCheck.exe === st.game?.path;
+  install.disabled = st.state !== "noMods" && (!st.packaged || modBusy || gameRunning || !passes);
+  install.title = install.disabled && !passes && st.packaged ? "Studio checks your game exe first" : "";
+  const remove = $("mod-remove");
+  remove.hidden = !(ok || st.state === "outdated");
+  remove.disabled = modBusy || gameRunning;
+
+  // The game exe.
+  const from = { chosen: "Chosen here", launcher: "Found from the VODKA launcher's game folder" };
+  $("game-path").textContent = st.game ? st.game.path : "Not found";
+  $("game-source").textContent = st.game ? from[st.game.source] || "" : "Studio couldn't find it from the VODKA launcher. Choose the game's exe.";
+  $("change-game").textContent = st.game ? "Change…" : "Choose exe…";
+  $("change-game").className = st.game ? "btn ghost" : "btn primary";
+}
+
+function showCheck(text, kind) {
+  const c = $("game-check");
+  c.className = "check" + (kind ? ` ${kind}` : "");
+  c.innerHTML = kind === "ok" ? ICON.check : kind === "bad" ? ICON.warn : "";
+  c.append(text);
+}
+
+/** Checks the game exe (a newly chosen one when `path` is given). */
+async function checkGame(path) {
+  showCheck("Checking the game exe…");
+  $("change-game").disabled = true;
+  try {
+    gameCheck = await invoke("check_game", path ? { path } : {});
+    const build = gameCheck.testedBuild ? "the build Slopcast was tested on" : "found by signature in a build Slopcast wasn't tested on";
+    if (gameCheck.supported) showCheck(`The mod can run on this exe: ${gameCheck.found} of ${gameCheck.total} addresses found, ${build}.`, "ok");
+    else showCheck(`${gameCheck.verdict} Missing: ${gameCheck.missing.join("; ")}`, "bad");
+  } catch (e) {
+    gameCheck = null;
+    showCheck(String(e), "bad");
+  } finally {
+    $("change-game").disabled = false;
+    await modRefresh();
+  }
+}
+
+async function chooseGame() {
+  const dialog = window.__TAURI__.dialog;
+  const exe = dialog ? await dialog.open({ title: "Choose the game's exe", filters: [{ name: "Game exe", extensions: ["exe"] }] }) : null;
+  if (exe) await checkGame(exe);
+}
+
+async function installMod() {
+  if (modStatus?.state === "noMods") return chooseMods();
+  if (modBusy) return;
+  modBusy = true;
+  renderMod();
+  try {
+    const done = await invoke("install_mod");
+    const aside = done.some((l) => l.startsWith("Set aside"));
+    toast(`Slopcast is installed${aside ? ", and the old copy set aside" : ""}. Start the game to hear your stations.`);
+  } catch (e) {
+    toast(String(e), true);
+  } finally {
+    modBusy = false;
+    await modRefresh();
+  }
+}
+
+async function removeMod() {
+  if (modBusy) return;
+  if (!(await ask("Remove Slopcast from the mods folder? Your stations stay, and the game just won't play them until you install it again.", "Remove"))) return;
+  modBusy = true;
+  renderMod();
+  try {
+    await invoke("remove_mod");
+    toast("Slopcast is removed. Your stations are still in the mods folder.");
+  } catch (e) {
+    toast(String(e), true);
+  } finally {
+    modBusy = false;
+    await modRefresh();
+  }
+}
+
 function showMods(m) {
   mods = m;
   const from = { chosen: "Chosen here", launcher: "Found from the VODKA launcher", default: "VODKA's usual place" };
@@ -162,6 +308,7 @@ async function chooseMods() {
   try {
     showMods(await invoke("choose_mods_dir", { path: dir }));
     await refresh();
+    await modRefresh();
     toast("Mods folder changed.");
   } catch (e) {
     toast(String(e), true);
@@ -510,6 +657,10 @@ $("lib-new").onclick = () => newStation();
 $("nav-library").onclick = $("back").onclick = () => leave(() => show("library"));
 $("nav-settings").onclick = () => leave(() => show("settings"));
 $("change-mods").onclick = chooseMods;
+$("nav-mod").onclick = $("lib-mod-go").onclick = () => leave(() => show("modpage"));
+$("mod-install").onclick = installMod;
+$("mod-remove").onclick = removeMod;
+$("change-game").onclick = chooseGame;
 
 $("cancel").onclick = discard;
 $("name").oninput = () => {

@@ -25,6 +25,12 @@ impl Mods {
 struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mods_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    game_exe: Option<PathBuf>,
+}
+
+fn write_settings(path: &Path, s: &Settings) -> Result<(), String> {
+    std::fs::write(path, serde_json::to_string_pretty(s).unwrap_or_default()).map_err(|e| format!("the choice cannot be saved: {e}"))
 }
 
 fn read_settings(path: &Path) -> Settings {
@@ -44,20 +50,51 @@ pub fn find_mods(settings: &Path) -> Option<Mods> {
     local.filter(|d| d.is_dir()).map(|dir| Mods { dir, source: "default" })
 }
 
+/// The VODKA launcher's settings file, as text.
+fn launcher_config() -> Option<String> {
+    let config = PathBuf::from(std::env::var_os("APPDATA")?).join("app.skuza.vodka").join("launcher-config.json");
+    std::fs::read_to_string(config).ok()
+}
+
 /// The mods folder the VODKA launcher's settings name.
 fn launcher_mods() -> Option<PathBuf> {
-    let config = PathBuf::from(std::env::var_os("APPDATA")?).join("app.skuza.vodka").join("launcher-config.json");
-    mods_from_launcher_config(&std::fs::read_to_string(config).ok()?)
+    mods_from_launcher_config(&launcher_config()?)
+}
+
+/// A path the launcher's settings name under `paths`.
+fn launcher_path(text: &str, key: &str) -> Option<PathBuf> {
+    let v: serde_json::Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).ok()?;
+    v.get("paths")?.get(key).and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty()).map(PathBuf::from)
 }
 
 pub(crate) fn mods_from_launcher_config(text: &str) -> Option<PathBuf> {
-    let v: serde_json::Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(text)).ok()?;
-    let paths = v.get("paths")?;
-    let s = |k: &str| paths.get(k).and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty()).map(PathBuf::from);
-    if let Some(extra) = s("modsDir") {
+    if let Some(extra) = launcher_path(text, "modsDir") {
         return Some(extra);
     }
-    s("larpExe")?.parent().map(|d| d.join("mods"))
+    launcher_path(text, "larpExe")?.parent().map(|d| d.join("mods"))
+}
+
+/// The game exe and where it came from: "chosen" (here) or "launcher" (the
+/// largest exe in the launcher's game folder).
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameExe {
+    pub path: PathBuf,
+    pub source: &'static str,
+}
+
+pub fn find_game_exe(settings: &Path) -> Option<GameExe> {
+    if let Some(path) = read_settings(settings).game_exe.filter(|p| p.is_file()) {
+        return Some(GameExe { path, source: "chosen" });
+    }
+    let dir = launcher_path(&launcher_config()?, "gameDir")?;
+    slopcast_install::find_exe(&dir).map(|path| GameExe { path, source: "launcher" })
+}
+
+/// Remembers `exe` as the game exe.
+pub fn choose_game_exe(settings: &Path, exe: PathBuf) -> Result<GameExe, String> {
+    write_settings(settings, &Settings { game_exe: Some(exe.clone()), ..read_settings(settings) })?;
+    Ok(GameExe { path: exe, source: "chosen" })
 }
 
 /// Remembers `dir` as the mods folder.
@@ -65,8 +102,7 @@ pub fn choose_mods(settings: &Path, dir: PathBuf) -> Result<Mods, String> {
     if !dir.is_dir() {
         return Err(format!("{} is not a folder", dir.display()));
     }
-    let s = Settings { mods_dir: Some(dir.clone()) };
-    std::fs::write(settings, serde_json::to_string_pretty(&s).unwrap_or_default()).map_err(|e| format!("the choice cannot be saved: {e}"))?;
+    write_settings(settings, &Settings { mods_dir: Some(dir.clone()), ..read_settings(settings) })?;
     Ok(Mods { dir, source: "chosen" })
 }
 
@@ -330,6 +366,9 @@ mod tests {
         let extra = r#"{"paths": {"larpExe": "C:\\VODKA\\vodka.exe", "modsDir": "D:\\Mods"}}"#;
         assert_eq!(mods_from_launcher_config(extra), Some(PathBuf::from("D:\\Mods")));
         assert_eq!(mods_from_launcher_config("{}"), None);
+        let game = r#"{"paths": {"gameDir": "D:\\Game", "larpExe": ""}}"#;
+        assert_eq!(launcher_path(game, "gameDir"), Some(PathBuf::from("D:\\Game")));
+        assert_eq!(launcher_path(game, "larpExe"), None);
     }
 
     #[test]
