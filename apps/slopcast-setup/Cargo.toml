@@ -12,7 +12,7 @@ name = "slopcast-setup"
 path = "src/main.rs"
 
 [dependencies]
-modsig = { path = "../../crates/modsig" }
+slopcast-install = { path = "../../crates/slopcast-install" }
 
 [lints]
 workspace = true
