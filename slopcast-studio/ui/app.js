@@ -115,7 +115,8 @@ function renderLibrary() {
     b.querySelector("img").src = s.cover;
     b.querySelector(".tile-name").textContent = s.name;
     b.onclick = () => openStation(s.folder);
-    li.append(b);
+    li.className = "station-cell";
+    li.append(b, quickSwitch(s));
     grid.append(li);
   }
   const add = document.createElement("li");
@@ -131,6 +132,22 @@ function renderLibrary() {
     if (mods) add.querySelector("button").classList.add("first");
     for (let k = 0; k < 2; k++) grid.append(Object.assign(document.createElement("li"), { className: "slot", ariaHidden: "true", innerHTML: '<span class="cover"></span>' }));
   }
+}
+
+/** The library's quick on/off: beside the tile, not in it, so clicking the cover still opens the station. */
+function quickSwitch(s) {
+  const label = Object.assign(document.createElement("label"), { className: "mini-switch", title: s.enabled ? "On in the game. Click to turn off." : "Off in the game. Click to turn on." });
+  label.innerHTML = `<input type="checkbox" role="switch"><span class="knob" aria-hidden="true"></span>`;
+  const input = label.querySelector("input");
+  input.checked = s.enabled;
+  input.setAttribute("aria-label", `${s.name} in the game`);
+  setAccent(label, s.accent);
+  input.onchange = async () => {
+    input.disabled = true;
+    if (!(await toggleStation(s.folder, input.checked))) input.checked = !input.checked;
+    input.disabled = false;
+  };
+  return label;
 }
 
 function renderSide() {
@@ -392,19 +409,27 @@ function showEnabled() {
   $("off-note").hidden = on || !current.folder;
 }
 
-async function setEnabled(on) {
-  if (!current?.folder || busy) return showEnabled();
+/** Turns a saved station on or off and refreshes the lists; false when it could not. */
+async function toggleStation(folder, on) {
+  if (busy) return false;
   try {
-    await invoke("set_station_enabled", { folder: current.folder, enabled: on });
+    await invoke("set_station_enabled", { folder, enabled: on });
+  } catch (e) {
+    toast(String(e), true);
+    return false;
+  }
+  if (current?.folder === folder) {
     if (on) delete current.base.enabled;
     else current.base.enabled = false;
-    showEnabled();
-    await refresh();
-    toast(on ? "Turned on. The game plays it the next time it starts." : "Turned off. The game leaves it out the next time it starts. Nothing was deleted.");
-  } catch (e) {
-    showEnabled();
-    setStatus(String(e), true);
   }
+  await refresh();
+  toast(on ? "Turned on. The game plays it the next time it starts." : "Turned off. The game leaves it out the next time it starts. Nothing was deleted.");
+  return true;
+}
+
+async function setEnabled(on) {
+  if (current?.folder) await toggleStation(current.folder, on);
+  if (current) showEnabled();
 }
 
 function changed() {
