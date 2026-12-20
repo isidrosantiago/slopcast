@@ -106,14 +106,17 @@ function renderLibrary() {
     const b = Object.assign(document.createElement("button"), { type: "button", className: "tile" });
     setAccent(b, s.accent);
     const bad = s.problems.length > 0;
-    b.setAttribute("aria-label", `${s.name}, ${songs(s.tracks)}${bad ? ", won't play until fixed" : ""}`);
+    const off = !s.enabled;
+    if (off) b.classList.add("off");
+    b.setAttribute("aria-label", `${s.name}, ${songs(s.tracks)}${off ? ", off" : ""}${bad ? ", won't play until fixed" : ""}`);
     b.innerHTML = `<span class="cover"><img alt="" draggable="false"></span>
       <span class="tile-name"></span>
-      <span class="tile-meta${bad ? " bad" : ""}">${bad ? `${ICON.warn}Won't play until fixed` : songs(s.tracks)}</span>`;
+      <span class="tile-meta${bad ? " bad" : ""}">${bad ? `${ICON.warn}Won't play until fixed` : off ? `Off · ${songs(s.tracks)}` : songs(s.tracks)}</span>`;
     b.querySelector("img").src = s.cover;
     b.querySelector(".tile-name").textContent = s.name;
     b.onclick = () => openStation(s.folder);
-    li.append(b);
+    li.className = "station-cell";
+    li.append(b, quickSwitch(s));
     grid.append(li);
   }
   const add = document.createElement("li");
@@ -131,6 +134,22 @@ function renderLibrary() {
   }
 }
 
+/** The library's quick on/off: beside the tile, not in it, so clicking the cover still opens the station. */
+function quickSwitch(s) {
+  const label = Object.assign(document.createElement("label"), { className: "mini-switch", title: s.enabled ? "On in the game. Click to turn off." : "Off in the game. Click to turn on." });
+  label.innerHTML = `<input type="checkbox" role="switch"><span class="knob" aria-hidden="true"></span>`;
+  const input = label.querySelector("input");
+  input.checked = s.enabled;
+  input.setAttribute("aria-label", `${s.name} in the game`);
+  setAccent(label, s.accent);
+  input.onchange = async () => {
+    input.disabled = true;
+    if (!(await toggleStation(s.folder, input.checked))) input.checked = !input.checked;
+    input.disabled = false;
+  };
+  return label;
+}
+
 function renderSide() {
   const ul = $("side-list");
   ul.replaceChildren();
@@ -140,7 +159,8 @@ function renderSide() {
     b.dataset.folder = s.folder;
     setAccent(b, s.accent);
     const bad = s.problems.length > 0;
-    b.innerHTML = `<img alt="" draggable="false"><span class="side-text"><span class="side-name"></span><span class="side-meta${bad ? " bad" : ""}">${bad ? "Won't play" : songs(s.tracks)}</span></span>`;
+    if (!s.enabled) b.classList.add("off");
+    b.innerHTML = `<img alt="" draggable="false"><span class="side-text"><span class="side-name"></span><span class="side-meta${bad ? " bad" : ""}">${bad ? "Won't play" : s.enabled ? songs(s.tracks) : "Off"}</span></span>`;
     b.querySelector("img").src = s.cover;
     b.querySelector(".side-name").textContent = s.name;
     b.title = s.name;
@@ -362,6 +382,8 @@ function showStation(problems) {
   $("name-err").hidden = $("songs-err").hidden = true;
   document.querySelector(`input[name="order"][value="${current.order === "shuffle" ? "shuffle" : "in_order"}"]`).checked = true;
   $("delete").closest(".danger-zone").hidden = isNew;
+  $("enabled-wrap").hidden = isNew;
+  showEnabled();
   const p = $("problems");
   p.hidden = !problems.length;
   p.replaceChildren();
@@ -377,6 +399,37 @@ function showStation(problems) {
   dirtyState();
   show("station");
   $("station").querySelector(".scroller").scrollTop = 0;
+}
+
+/** The on/off switch shows the saved station's state; it is not part of the unsaved changes. */
+function showEnabled() {
+  const on = current.base.enabled !== false;
+  $("enabled").checked = on;
+  $("enabled-text").textContent = on ? "On in the game" : "Off in the game";
+  $("off-note").hidden = on || !current.folder;
+}
+
+/** Turns a saved station on or off and refreshes the lists; false when it could not. */
+async function toggleStation(folder, on) {
+  if (busy) return false;
+  try {
+    await invoke("set_station_enabled", { folder, enabled: on });
+  } catch (e) {
+    toast(String(e), true);
+    return false;
+  }
+  if (current?.folder === folder) {
+    if (on) delete current.base.enabled;
+    else current.base.enabled = false;
+  }
+  await refresh();
+  toast(on ? "Turned on. The game plays it the next time it starts." : "Turned off. The game leaves it out the next time it starts. Nothing was deleted.");
+  return true;
+}
+
+async function setEnabled(on) {
+  if (current?.folder) await toggleStation(current.folder, on);
+  if (current) showEnabled();
 }
 
 function changed() {
@@ -684,6 +737,7 @@ $("logo-choose").onclick = () => $("logo-file").click();
 $("add-songs").onchange = (e) => (addSongs(e.target.files), (e.target.value = ""));
 $("save").onclick = save;
 $("delete").onclick = remove;
+$("enabled").onchange = (e) => setEnabled(e.target.checked);
 
 document.addEventListener("keydown", (e) => {
   if (!$("modal").hidden) return;

@@ -101,6 +101,11 @@
                       <label><input type="radio" name="order" value="shuffle"><span>Shuffle</span></label>
                     </div>
                   </fieldset>
+                  <label id="enabled-wrap" class="switch" title="Off: the game leaves this station out. Nothing is deleted.">
+                    <input id="enabled" type="checkbox" role="switch" checked>
+                    <span class="knob" aria-hidden="true"></span>
+                    <span id="enabled-text">On in the game</span>
+                  </label>
                   <button id="logo-choose" class="btn glass" type="button">Choose picture…</button>
                   <button id="logo-remove" class="btn glass square" type="button" aria-label="Remove picture" title="Remove picture" hidden>
                     <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M5.5 6l.8 10.5h7.4L14.5 6"/></svg>
@@ -113,6 +118,7 @@
 
         <div class="page">
           <div id="problems" class="alert" role="alert" hidden></div>
+          <p id="off-note" class="off-note" hidden>This station is off. The game leaves it out the next time it starts. Its songs stay here; turn it back on any time.</p>
 
           <section class="songs" aria-labelledby="songs-title">
             <div class="songs-head">

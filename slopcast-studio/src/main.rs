@@ -84,6 +84,11 @@ fn load_station(app: State<'_, App>, folder: String) -> Reply<store::Loaded> {
 }
 
 #[tauri::command]
+fn set_station_enabled(app: State<'_, App>, folder: String, enabled: bool) -> Reply<()> {
+    store::set_enabled(&radio_dir(&app)?, &folder, enabled)
+}
+
+#[tauri::command]
 fn delete_station(app: State<'_, App>, folder: String) -> Reply<()> {
     store::delete(&radio_dir(&app)?, &folder)
 }
@@ -293,6 +298,7 @@ fn main() {
             game_running,
             list_stations,
             load_station,
+            set_station_enabled,
             delete_station,
             begin_save,
             write_file,

@@ -130,6 +130,8 @@ pub struct Summary {
     pub logo: Option<String>,
     /// Why the mod would leave it out (empty: it plays).
     pub problems: Vec<String>,
+    /// Off: the mod leaves it out until it is turned on again.
+    pub enabled: bool,
 }
 
 /// Every pack in the radio folder.
@@ -140,12 +142,12 @@ pub fn list(radio: &Path) -> Vec<Summary> {
             let folder = p.folder();
             // A broken pack still shows its name when its json reads.
             let parsed: Option<radiopack::Station> = std::fs::read_to_string(p.dir.join(radiopack::FILE)).ok().and_then(|t| serde_json::from_str(t.strip_prefix('\u{feff}').unwrap_or(&t)).ok());
-            let (name, tracks, logo) = match &parsed {
-                Some(s) => (s.name.clone(), s.tracks.len(), s.logo.as_deref().and_then(|l| logo_url(&p.dir, l))),
-                None => (folder.clone(), 0, None),
+            let (name, tracks, logo, enabled) = match &parsed {
+                Some(s) => (s.name.clone(), s.tracks.len(), s.logo.as_deref().and_then(|l| logo_url(&p.dir, l)), s.enabled),
+                None => (folder.clone(), 0, None, true),
             };
             let problems = p.station.err().unwrap_or_default();
-            Summary { folder, name, tracks, logo, problems }
+            Summary { folder, name, tracks, logo, problems, enabled }
         })
         .collect()
 }
@@ -172,6 +174,29 @@ pub fn load(radio: &Path, folder: &str) -> Result<Loaded, String> {
 pub fn delete(radio: &Path, folder: &str) -> Result<(), String> {
     let dir = station_dir(radio, folder)?;
     std::fs::remove_dir_all(&dir).map_err(|e| format!("{} cannot be deleted: {e}", dir.display()))
+}
+
+/// Turns a station on or off: only its `enabled` field changes, the rest
+/// of its `station.json` is written back as it was.
+pub fn set_enabled(radio: &Path, folder: &str, enabled: bool) -> Result<(), String> {
+    let dir = station_dir(radio, folder)?;
+    let file = dir.join(radiopack::FILE);
+    let text = std::fs::read_to_string(&file).map_err(|e| format!("{} cannot be read: {e}", radiopack::FILE))?;
+    let mut station: serde_json::Value = serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text)).map_err(|e| format!("{} cannot be read: {e}", radiopack::FILE))?;
+    let fields = station.as_object_mut().ok_or_else(|| format!("{} is not a station", radiopack::FILE))?;
+    if enabled {
+        fields.remove("enabled");
+    } else {
+        fields.insert("enabled".into(), false.into());
+    }
+    // Written beside it, then moved over it: a failed write leaves the old one.
+    let temp = dir.join(".station.json.tmp");
+    let out = serde_json::to_string_pretty(&station).unwrap_or_default() + "\n";
+    std::fs::write(&temp, out).map_err(|e| format!("{} cannot be written: {e}", radiopack::FILE))?;
+    std::fs::rename(&temp, &file).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        format!("{} cannot be replaced (is it open?): {e}", radiopack::FILE)
+    })
 }
 
 /// A station's folder in the radio folder, refusing names that leave it.
@@ -454,6 +479,16 @@ mod tests {
         assert_eq!(radiopack::load(&radio.join("Renamed")).unwrap().object(), first, "renaming keeps the object");
         assert!(!radio.join("My Station").exists());
         assert_eq!(list(&radio).len(), 1);
+        // Off and on again: only the flag changes, the object stays.
+        set_enabled(&radio, "Renamed", false).unwrap();
+        assert!(!list(&radio)[0].enabled);
+        let off = radiopack::load(&radio.join("Renamed")).unwrap();
+        assert!(!off.enabled);
+        assert_eq!(off.object(), first);
+        set_enabled(&radio, "Renamed", true).unwrap();
+        assert!(list(&radio)[0].enabled);
+        assert!(!std::fs::read_to_string(radio.join("Renamed/station.json")).unwrap().contains("enabled"));
+        assert!(set_enabled(&radio, "../Renamed", false).is_err());
         assert!(std::fs::read_dir(&radio).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with('.')), "no staging left");
         std::fs::remove_dir_all(&radio).unwrap();
     }

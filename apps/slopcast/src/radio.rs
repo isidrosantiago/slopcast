@@ -102,9 +102,10 @@ fn has_packs(dir: &std::path::Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|r| r.filter_map(Result::ok).any(|e| e.path().join(radiopack::FILE).is_file()))
 }
 
-/// There is something to play: the legacy slot is set, or a pack exists.
+/// There is something to play: the legacy slot is set, or a pack exists
+/// that is not turned off.
 pub fn wanted() -> bool {
-    crate::radioslot::wanted().is_some() || has_packs(&radio_dir())
+    crate::radioslot::wanted().is_some() || radiopack::load_all(&radio_dir()).iter().any(|p| p.station.as_ref().map_or(true, |s| s.enabled))
 }
 
 /// Every title address of the stations' parts, by name.
@@ -239,6 +240,12 @@ fn read_stations(radio: &Path) -> Vec<Station> {
     for ((folder, dir, station), object) in packs.into_iter().zip(objects) {
         let object = object.unwrap_or(0);
         if object == 0 {
+            continue;
+        }
+        // Off in Studio: left out, but its object stays taken above so no
+        // other pack moves onto it while it is off.
+        if !station.enabled {
+            tracing::info!("radio: pack {folder:?} is turned off; left out");
             continue;
         }
         let logo = match station.logo.as_deref().and_then(|l| radiopack::path_of(&dir, l)) {
