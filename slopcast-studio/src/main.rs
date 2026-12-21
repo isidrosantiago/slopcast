@@ -11,6 +11,11 @@
 //! The Mod page installs the mod itself (crates/slopcast-install): Studio
 //! carries the mod's DLL (build.rs), checks the game exe the launcher names
 //! and writes the DLL into the same mods folder the stations go to.
+//!
+//! Studio updates itself (tauri-plugin-updater): it reads `latest.json` on
+//! the latest GitHub release, and installs a newer setup when the user asks,
+//! once its signature checks against the key in tauri.conf.json. A build
+//! with no key there (`plugins > updater > pubkey`) does not look.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -21,8 +26,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::Serialize;
-use tauri::{Manager, State};
-use tauri::ipc::{InvokeBody, Request};
+use tauri::ipc::{Channel, InvokeBody, Request};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_updater::UpdaterExt;
 
 type Reply<T> = Result<T, String>;
 
@@ -39,6 +45,8 @@ struct App {
     /// The last check of a game exe, with the exe's size and time it was
     /// made for: reading 100 MB again for every install is not needed.
     checked: Mutex<Option<Checked>>,
+    /// Whether this build looks for updates: tauri.conf.json has a key.
+    updates: bool,
 }
 
 /// A check, and the exe's path, size and time it is for.
@@ -251,6 +259,73 @@ fn remove_mod(app: State<'_, App>) -> Reply<Vec<String>> {
     slopcast_install::remove(&mods.dir)
 }
 
+// ------------------------------------------------------------- updates
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Update {
+    /// This Studio's version.
+    current: &'static str,
+    /// Whether this build looks for updates at all.
+    enabled: bool,
+    /// A newer version on the latest release, and its notes.
+    version: Option<String>,
+    notes: Option<String>,
+}
+
+/// Looks for a newer Studio on the latest release.
+#[tauri::command]
+async fn check_update(handle: AppHandle, app: State<'_, App>) -> Reply<Update> {
+    let mut reply = Update { current: env!("CARGO_PKG_VERSION"), enabled: app.updates, version: None, notes: None };
+    if app.updates {
+        let found = handle.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| format!("Studio could not look for updates: {e}"))?;
+        if let Some(u) = found {
+            reply.version = Some(u.version);
+            reply.notes = u.body;
+        }
+    }
+    Ok(reply)
+}
+
+/// Downloads the newer Studio, checks its signature and runs its setup,
+/// which closes Studio (Windows' setups cannot replace a running exe).
+/// `progress` gets the percent downloaded. Refused while a station is being
+/// saved.
+#[tauri::command]
+async fn install_update(handle: AppHandle, app: State<'_, App>, progress: Channel<u32>) -> Reply<()> {
+    if !app.updates {
+        return Err("This build of Studio does not update itself.".into());
+    }
+    if !app.saves.lock().map_err(|_| "busy")?.open.is_empty() {
+        return Err("A station is being saved: update when it is done.".into());
+    }
+    let update = handle.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| format!("Studio could not look for updates: {e}"))?;
+    let Some(update) = update else { return Err("There is no newer Studio to install.".into()) };
+    let mut got = 0u64;
+    let mut last = u32::MAX;
+    update
+        .download_and_install(
+            |chunk, total| {
+                got += chunk as u64;
+                if let Some(total) = total.filter(|t| *t > 0) {
+                    let pct = (got * 100 / total).min(100) as u32;
+                    if pct != last {
+                        last = pct;
+                        let _ = progress.send(pct);
+                    }
+                }
+            },
+            || {},
+        )
+        .await
+        .map_err(|e| format!("The update could not be installed: {e}"))
+}
+
+/// Whether tauri.conf.json names a key to check updates against.
+fn updates_set_up(config: &tauri::Config) -> bool {
+    config.plugins.0.get("updater").and_then(|u| u.get("pubkey")).and_then(|k| k.as_str()).is_some_and(|k| !k.trim().is_empty())
+}
+
 fn radio_dir(app: &App) -> Reply<PathBuf> {
     store::find_mods(&app.settings).map(|m| m.radio_dir()).ok_or_else(|| "no mods folder: choose one first".into())
 }
@@ -289,7 +364,11 @@ fn main() {
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
             let _ = std::fs::create_dir_all(&dir);
-            app.manage(App { settings: dir.join("settings.json"), saves: Mutex::default(), checked: Mutex::default() });
+            let updates = updates_set_up(app.config());
+            if updates {
+                app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
+            }
+            app.manage(App { settings: dir.join("settings.json"), saves: Mutex::default(), checked: Mutex::default(), updates });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -308,7 +387,9 @@ fn main() {
             mod_status,
             check_game,
             install_mod,
-            remove_mod
+            remove_mod,
+            check_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("the window could not be opened");

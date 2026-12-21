@@ -2,7 +2,7 @@
 import { readTags, decode, wav, logo, clock } from "./media.js";
 import { sleeveFor, drawSleeve, accentOf, APP_ACCENT } from "./sleeve.js";
 
-const { invoke } = window.__TAURI__.core;
+const { invoke, Channel } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 
 /** The station open on its page. tracks: {src: "existing"|"new", file?, blob?, title, artist, seconds, lufs?, kind?} */
@@ -76,6 +76,7 @@ async function start() {
   await modRefresh();
   // The first time, while the mod is not in the game yet, open on its page.
   if (mods && !localStorage.getItem("sawModPage") && modStatus.state !== "installed") show("modpage");
+  checkUpdate(false);
 }
 
 async function refresh() {
@@ -669,6 +670,63 @@ async function remove() {
   }
 }
 
+// ------------------------------------------------------------ updates
+
+/** The last check_update answer, and whether an update is downloading. */
+let update = null;
+let updating = false;
+
+/** Looks for a newer Studio. `asked`: from Settings' button, so say what came of it. */
+async function checkUpdate(asked) {
+  const btn = $("check-update");
+  btn.disabled = true;
+  if (asked) $("studio-update").textContent = "Looking…";
+  try {
+    update = await invoke("check_update");
+  } catch (e) {
+    $("studio-version").textContent = `Version ${modStatus?.version ?? ""}`;
+    if (asked) $("studio-update").textContent = String(e);
+    btn.disabled = false;
+    return;
+  }
+  btn.disabled = !update.enabled;
+  renderUpdate(asked);
+}
+
+function renderUpdate(asked = false) {
+  if (!update) return;
+  $("studio-version").textContent = `Version ${update.current}`;
+  const note = $("studio-update");
+  if (!update.enabled) note.textContent = "This build doesn't look for updates.";
+  else if (update.version) note.textContent = `Version ${update.version} is ready to install.`;
+  else note.textContent = asked ? "You have the latest version." : "";
+  const later = sessionStorage.getItem("updateLater") === update.version;
+  $("update-banner").hidden = !update.version || (later && !asked);
+  if (update.version) $("update-text").textContent = `Slopcast Studio ${update.version} is out. You have ${update.current}.`;
+  if (asked && update.version) sessionStorage.removeItem("updateLater");
+}
+
+async function installUpdate() {
+  if (updating || !update?.version) return;
+  if (busy) return toast("Wait for the station to finish saving, then update.", true);
+  if (view === "station" && current?.dirty && !(await ask("Update now and lose your unsaved changes to this station?", "Update"))) return;
+  updating = true;
+  const go = $("update-go");
+  go.disabled = $("update-later").disabled = true;
+  go.textContent = "Downloading…";
+  const progress = new Channel();
+  progress.onmessage = (pct) => (go.textContent = pct >= 100 ? "Installing…" : `Downloading… ${pct}%`);
+  try {
+    // Studio closes here while the setup runs, and the setup opens it again.
+    await invoke("install_update", { progress });
+  } catch (e) {
+    toast(String(e), true);
+    go.textContent = "Update and restart";
+    go.disabled = $("update-later").disabled = false;
+    updating = false;
+  }
+}
+
 // --------------------------------------------------------------- helpers
 
 function setStatus(text, bad = false) {
@@ -722,6 +780,12 @@ $("nav-mod").onclick = $("lib-mod-go").onclick = () => leave(() => show("modpage
 $("mod-install").onclick = installMod;
 $("mod-remove").onclick = removeMod;
 $("change-game").onclick = chooseGame;
+$("check-update").onclick = () => checkUpdate(true);
+$("update-go").onclick = installUpdate;
+$("update-later").onclick = () => {
+  sessionStorage.setItem("updateLater", update.version);
+  $("update-banner").hidden = true;
+};
 
 $("cancel").onclick = discard;
 $("name").oninput = () => {

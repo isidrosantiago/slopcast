@@ -42,6 +42,12 @@
       <span class="dot" aria-hidden="true"></span>
       The game is running. It reads stations only when it starts, so restart it to hear your changes.
     </div>
+    <div id="update-banner" class="notice update" role="status" hidden>
+      <span class="dot" aria-hidden="true"></span>
+      <span id="update-text" class="update-text"></span>
+      <button id="update-later" class="btn ghost small" type="button">Later</button>
+      <button id="update-go" class="btn primary small" type="button">Update and restart</button>
+    </div>
 
     <!-- Library -->
     <main id="library" class="view">
@@ -176,6 +182,14 @@
           <p id="mods-source" class="hint"></p>
         </div>
         <button id="change-mods" class="btn ghost" type="button">Change folder…</button>
+      </section>
+      <section class="setting">
+        <div class="setting-text">
+          <h2>Studio</h2>
+          <p id="studio-version" class="path"></p>
+          <p id="studio-update" class="hint" role="status"></p>
+        </div>
+        <button id="check-update" class="btn ghost" type="button">Check for updates</button>
       </section>
       <p class="hint settings-note">Stations are written to <span class="code">slopcast\radio</span> inside it, one folder per station. Your original music files are never changed.</p>
     </main>
