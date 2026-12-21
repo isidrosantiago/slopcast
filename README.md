@@ -72,12 +72,25 @@ cargo tauri build
 
 This gives `slopcast-studio/target/release/slopcast-studio.exe` and the setup, `slopcast-studio/target/release/bundle/nsis/Slopcast Studio_<version>_x64-setup.exe`. `cargo build --release` there builds Studio alone, without the setup.
 
+### Updates
+
+Studio looks for a newer version when it opens, using `latest.json` on the latest GitHub release, and offers to install it. Before it runs the new setup, it checks the setup's signature against the public key in `slopcast-studio/tauri.conf.json` (`plugins > updater > pubkey`). If that key is empty, the build doesn't look for updates.
+
+The signing key is made once:
+
+```
+cargo tauri signer generate -w %USERPROFILE%\.tauri\slopcast.key
+```
+
+Put the contents of `slopcast.key.pub` in `pubkey`. Keep `slopcast.key` and its password private, and back them up: they can't be recovered, and without them no installed Studio will accept another update. `cargo tauri build` signs the setup when `TAURI_SIGNING_PRIVATE_KEY` (the key file's path or its contents) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are set, and it fails if `pubkey` is set and they are not.
+
 ## Make a release
 
 1. Set the version in `Cargo.toml` (`workspace.package`), `slopcast-studio/Cargo.toml` and `slopcast-studio/tauri.conf.json`.
-2. Build as above: the mod first, then `cargo tauri build`.
+2. Build as above: the mod first, then `cargo tauri build` with the signing key set (see [Updates](#updates)).
 3. Rename the setup to `Slopcast-Studio-Setup-<version>.exe`, and zip `slopcast-setup.exe`, `slopcast.dll`, `README.md` and `LICENSE` as `slopcast-setup-v<version>.zip`.
-4. Tag and publish: `git tag -a v<version> -m "Slopcast v<version>"`, `git push origin v<version>`, then `gh release create v<version> <setup> <zip> --title "Slopcast v<version>" --notes-file <notes>`.
+4. In `slopcast-studio`, write the updater's file: `./latest-json.ps1 -Version <version> -NotesFile <notes>`.
+5. Tag and publish: `git tag -a v<version> -m "Slopcast v<version>"`, `git push origin v<version>`, then `gh release create v<version> <setup> <zip> latest.json --title "Slopcast v<version>" --notes-file <notes>`. Installed copies of Studio offer the update once the release is published (not as a draft or prerelease).
 
 ## Music
 

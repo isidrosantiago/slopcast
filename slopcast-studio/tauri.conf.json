@@ -26,6 +26,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": [
       "nsis"
     ],
@@ -39,6 +40,17 @@
         "installMode": "currentUser",
         "installerIcon": "icons/icon.ico",
         "installerHooks": "./installer.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEEzMjA4NEQ5MzIzQTY2NDUKUldSRlpqb3kyWVFnbzU3MHRhRE5xWU00TWFBWitKVHcxR09ORzVqeVIzd25iL1VZTWlMZlZveEkK",
+      "endpoints": [
+        "https://github.com/isidrosantiago/slopcast/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
       }
     }
   }
