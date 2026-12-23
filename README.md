@@ -92,7 +92,7 @@ Put the contents of `slopcast.key.pub` in `pubkey`. Keep `slopcast.key` and its 
 ## Make a release
 
 1. Set the version in `Cargo.toml` (`workspace.package`), `slopcast-studio/Cargo.toml` and `slopcast-studio/tauri.conf.json`.
-2. Build as above: the mod first, then `cargo tauri build` with the signing key set (see [Updates](#updates)).
+2. Build with `./release-build.ps1 -Setup` and the signing key set (see [Updates](#updates)). It builds the mod, then Studio and its setup, and leaves your Windows account's name out of them.
 3. Rename the setup to `Slopcast-Studio-Setup-<version>.exe`, and zip `slopcast-setup.exe`, `slopcast.dll`, `README.md` and `LICENSE` as `slopcast-setup-v<version>.zip`.
 4. In `slopcast-studio`, write the updater's file: `./latest-json.ps1 -Version <version> -NotesFile <notes>`.
 5. Tag and publish: `git tag -a v<version> -m "Slopcast v<version>"`, `git push origin v<version>`, then `gh release create v<version> <setup> <zip> latest.json --title "Slopcast v<version>" --notes-file <notes>`. Installed copies of Studio offer the update once the release is published (not as a draft or prerelease).
