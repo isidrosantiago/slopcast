@@ -59,12 +59,12 @@ The code is this repository (`main`).
 |---|---|
 | `%LOCALAPPDATA%\VODKA\mods\slopcast.dll` | The DLL, installed by Studio or `slopcast-setup` (see [Test workflow](#test-workflow) for a build of your own) |
 | `%LOCALAPPDATA%\VODKA\mods\slopcast\slopcast.install.txt` | The record of the install, which Remove undoes |
-| `%LOCALAPPDATA%\VODKA\mods\slopcast\slopcast.log` | The mod's log, with the other `radio-*.log` files the switches produce |
+| `%LOCALAPPDATA%\VODKA\mods\slopcast\slopcast.log` | The mod's log |
 | `%LOCALAPPDATA%\VODKA\mods\slopcast\slopcast.ini` | The switches (below); `mods\slopcast.ini` beside the DLL is read when this one is missing |
 | `%LOCALAPPDATA%\VODKA\mods\slopcast\radio\` | The station packs; `mods\radio\` is read while this holds none (the older layout) |
 | `apps/slopcast/assets/radio-logo-256.png` / `-512.png` | The built-in logo's source (near-black square, a green dripping microphone on air, "SLOPCAST") |
 | `apps/slopcast/assets/radio-logo-256.rgba` | The logo as raw 256x256 RGBA rows, embedded in the DLL by `include_bytes!` |
-| `%APPDATA%\app.skuza.vodka\data\` | VODKA's data folder. `slopcast.log` and all the `radio-*.log` files are written here. |
+| `%APPDATA%\app.skuza.vodka\data\` | VODKA's data folder (`LARP_DATA_DIR`, which its launcher always sets). All the `radio-*.log` files the switches produce are written here, and `slopcast.log` only when the mod's folder can't be written. Up to 1.2.0 `slopcast.log` was always here. |
 
 ### Working `slopcast.ini`
 
@@ -125,7 +125,7 @@ What each line does:
    Copying the DLL over by hand (`cp target/release/slopcast.dll "$LOCALAPPDATA/VODKA/mods/"`) also works; Studio's Game mod page then shows an update until it is installed through Studio again.
 3. **Edit `mods\slopcast\slopcast.ini`.** It is read only at game start, so a change needs a restart.
 4. **In game:** load story mode, get in a car, wait about 20–30 s (searches and auto-on run after the world loads), then test.
-5. **Read the logs** in `mods\slopcast\` (or `LARP_DATA_DIR` when set): `slopcast.log`, then whichever `radio-*.log` the switches produce.
+5. **Read the logs**: `slopcast.log` in `mods\slopcast\`, then whichever `radio-*.log` the switches produce, in `LARP_DATA_DIR` (or `mods\slopcast\` when it isn't set).
 6. **Don't save** during experiments that write game memory.
 
 While the game is running, its memory can also be read from outside the process with the read-only tools in `target/radio-tools`. That is much faster than another in-game run.

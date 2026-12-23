@@ -225,11 +225,6 @@ extern "C" fn track_artist(ctx: *mut Context) {
     song(ctx, &ORIGINAL_ARTIST, true);
 }
 
-fn read<const N: usize>(at: usize) -> Option<[u8; N]> {
-    let mut b = [0u8; N];
-    crate::radiotable::read_into(at, &mut b).then_some(b)
-}
-
 /// On unless `SLOPCAST_TEXT=0`.
 pub fn wanted() -> bool {
     std::env::var("SLOPCAST_TEXT").as_deref() != Ok("0")
@@ -241,7 +236,7 @@ pub fn install(image: usize) {
     let n = texts.len();
     let _ = TEXTS.set(texts);
     let at = image + LABEL_TEXT;
-    if read::<11>(at) != Some(LABEL_TEXT_ENTRY) {
+    if !crate::detour::starts_as(at, &LABEL_TEXT_ENTRY) {
         tracing::warn!("radio text: the label text function at title+{LABEL_TEXT:#x} does not start as expected; off");
         return;
     }
@@ -253,7 +248,7 @@ pub fn install(image: usize) {
         return;
     }
     let at = image + TEXT_BY_HASH;
-    if read::<12>(at) != Some(TEXT_BY_HASH_ENTRY) {
+    if !crate::detour::starts_as(at, &TEXT_BY_HASH_ENTRY) {
         tracing::warn!("radio text: the text-by-hash function at title+{TEXT_BY_HASH:#x} does not start as expected; songs may not show");
     // SAFETY: the start of a title function, its first bytes checked
     // (nothing relative in the 7 displaced); the hook has its signature.
@@ -265,7 +260,7 @@ pub fn install(image: usize) {
         ("artist", TRACK_ARTIST, track_artist as *const () as usize, &ORIGINAL_ARTIST),
     ] {
         let at = image + addr;
-        if read::<6>(at) != Some(TRACK_ENTRY) {
+        if !crate::detour::starts_as(at, &TRACK_ENTRY) {
             tracing::warn!("radio text: the song {name} native at title+{addr:#x} does not start as expected; no song {name}s");
             continue;
         }

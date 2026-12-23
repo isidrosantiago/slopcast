@@ -30,7 +30,10 @@
 //! while they cannot be), and come back by themselves when the title has
 //! put its own state back (a save loaded: a station hidden again or its own
 //! array given back to the owner). F11 still hides them; auto leaves them
-//! hidden until F11 shows them again.
+//! hidden until F11 shows them again. Another mod may have replaced the
+//! array too (ViceHook's `radioStationAdd` gives the owner one with spare
+//! capacity, and copies the entries it finds, ours included): a station
+//! whose entry is there already keeps it ([`place`]).
 //!
 //! The new array must come from the title's own allocator: one of ours
 //! (far above the title's console address range, 0x1_xxxx_xxxx) hid the
@@ -86,6 +89,33 @@ struct Applied {
 }
 
 static APPLIED: Mutex<Option<Applied>> = Mutex::new(None);
+/// The stations whose hidden bit this mod has cleared: one of them that is
+/// not hidden is ours, not the title's.
+static CLEARED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// Auto's last failure: said again only when it changes.
+static AUTO_FAILED: Mutex<String> = Mutex::new(String::new());
+
+/// What showing a station takes.
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    /// An entry of its own is added.
+    Add,
+    /// Its entry is in the array already.
+    Keep,
+    /// It is not free to take; why.
+    LeaveOut(&'static str),
+}
+
+/// `flags`: its flag byte; `entry`: the logo key of the entry the array has
+/// for it; `key`: ours; `cleared`: this mod has shown it before.
+fn place(flags: u8, entry: Option<u64>, key: u64, cleared: bool) -> Place {
+    match entry {
+        Some(k) if k == key => Place::Keep,
+        Some(_) => Place::LeaveOut("already has an entry"),
+        None if flags & HIDDEN == 0 && !cleared => Place::LeaveOut("is not hidden"),
+        None => Place::Add,
+    }
+}
 
 fn auto_wanted() -> bool {
     std::env::var("SLOPCAST_SLOT_AUTO").as_deref() == Ok("1")
@@ -131,6 +161,7 @@ pub fn tick(image: usize) {
     }
     if REQUEST.swap(false, Ordering::AcqRel) {
         let line = toggle(image);
+        tracing::info!("{line}");
         *RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
         return;
     }
@@ -177,13 +208,23 @@ fn auto(image: usize) {
     }
     drop(applied);
     let line = format!("{} (auto)", toggle(image));
+    let on = APPLIED.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    {
+        // The same failure every few seconds is said once.
+        let mut failed = AUTO_FAILED.lock().unwrap_or_else(|e| e.into_inner());
+        if !on && *failed == line {
+            return;
+        }
+        *failed = if on { String::new() } else { line.clone() };
+    }
+    tracing::info!("{line}");
     *RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
 }
 
 /// `bytes` from the title's allocator, 16-byte aligned, inside the title's
 /// range; or why not.
 pub(crate) fn title_alloc(image: usize, bytes: usize) -> Result<usize, String> {
-    if read::<9>(image + ALLOC) != Some(ALLOC_ENTRY) {
+    if !crate::detour::starts_as(image + ALLOC, &ALLOC_ENTRY) {
         return Err(format!("the title's allocator at title+{ALLOC:#x} does not start as expected"));
     }
     // SAFETY: the title's allocator of the calling thread (a script thread,
@@ -217,7 +258,7 @@ fn u32_at(at: usize) -> Option<u32> {
 /// Shows or hides the stations. Returns a line for the log and the panel.
 pub fn toggle(image: usize) -> String {
     let mut applied = APPLIED.lock().unwrap_or_else(|e| e.into_inner());
-    let line = match applied.take() {
+    match applied.take() {
         Some(a) => off(&a),
         None => match on(image, &ours()) {
             Ok((a, left_out)) => {
@@ -237,12 +278,13 @@ pub fn toggle(image: usize) -> String {
                 *applied = Some(a);
                 line
             }
-            Err(e) => format!("radio slot: not switched on: {e}"),
+            Err(e) => format!("radio slot: {NOT_ON}{e}"),
         },
-    };
-    tracing::info!("{line}");
-    line
+    }
 }
+
+/// Before the reason in a failed switch's line (the panel shows the reason).
+pub const NOT_ON: &str = "not switched on: ";
 
 /// Shows `stations` (object, logo key). Also returns why any was left out.
 fn on(image: usize, stations: &[(u32, u64)]) -> Result<(Applied, Vec<String>), String> {
@@ -259,7 +301,7 @@ fn on(image: usize, stations: &[(u32, u64)]) -> Result<(Applied, Vec<String>), S
     let old_array = u64_at(owner + 8).ok_or("the array header cannot be read")? as usize;
     let old_counts = u32_at(owner + 0x10).ok_or("the array header cannot be read")?;
     let (count, capacity) = ((old_counts & 0xffff) as usize, (old_counts >> 16) as usize);
-    if count == 0 || count != capacity || count > 200 {
+    if count == 0 || count > capacity || count > 200 {
         return Err(format!("the array's count {count} and capacity {capacity} are not as expected"));
     }
     let mut entries = vec![0u8; count * ENTRY];
@@ -282,6 +324,7 @@ fn on(image: usize, stations: &[(u32, u64)]) -> Result<(Applied, Vec<String>), S
     }
     let mut left_out = Vec::new();
     let mut shown: Vec<(u32, usize, u8)> = Vec::new();
+    let mut cleared = CLEARED.lock().unwrap_or_else(|e| e.into_inner());
     for &(station, key) in stations {
         let Some(&record) = records.get(&station) else {
             left_out.push(format!("{station:08x} is not one of the owner's stations"));
@@ -291,13 +334,17 @@ fn on(image: usize, stations: &[(u32, u64)]) -> Result<(Applied, Vec<String>), S
             left_out.push(format!("{station:08x}'s record cannot be read"));
             continue;
         };
-        if flags & HIDDEN == 0 {
-            left_out.push(format!("{station:08x} is not hidden (flag byte {flags:#04x})"));
-            continue;
-        }
-        if entries.chunks_exact(ENTRY).any(|e| id_of(e) == station) {
-            left_out.push(format!("{station:08x} already has an entry"));
-            continue;
+        let entry = entries.chunks_exact(ENTRY).find(|e| id_of(e) == station).map(|e| u64::from_le_bytes(e[8..16].try_into().unwrap_or([0; 8])));
+        match place(flags, entry, key, cleared.contains(&station)) {
+            Place::Add => {}
+            Place::Keep => {
+                shown.push((station, record, flags));
+                continue;
+            }
+            Place::LeaveOut(why) => {
+                left_out.push(format!("{station:08x} {why} (flag byte {flags:#04x})"));
+                continue;
+            }
         }
         let mut ours = [0u8; ENTRY];
         ours[0..4].copy_from_slice(&station.to_le_bytes());
@@ -309,12 +356,17 @@ fn on(image: usize, stations: &[(u32, u64)]) -> Result<(Applied, Vec<String>), S
     if shown.is_empty() {
         return Err(format!("none could be shown: {}", left_out.join("; ")));
     }
-    // From the title's own allocator (see the top of this file).
-    let new_array = title_alloc(image, entries.len())?;
-    // SAFETY: a fresh block of `entries.len()` bytes from the title's allocator.
-    unsafe { std::ptr::copy_nonoverlapping(entries.as_ptr(), new_array as *mut u8, entries.len()) };
-    let n = (count + shown.len()) as u32;
-    let new_counts = n | n << 16;
+    let n = (entries.len() / ENTRY) as u32;
+    let (new_array, new_counts) = if n as usize == count {
+        // Every one has its entry already: the array stays.
+        (old_array, old_counts)
+    } else {
+        // From the title's own allocator (see the top of this file).
+        let block = title_alloc(image, entries.len())?;
+        // SAFETY: a fresh block of `entries.len()` bytes from the title's allocator.
+        unsafe { std::ptr::copy_nonoverlapping(entries.as_ptr(), block as *mut u8, entries.len()) };
+        (block, n | n << 16)
+    };
     // SAFETY: the owner's array header and the stations' flag bytes, all
     // read and checked above. The pointer goes first (the title still reads
     // the old count of entries from it), then count and capacity in one
@@ -326,7 +378,12 @@ fn on(image: usize, stations: &[(u32, u64)]) -> Result<(Applied, Vec<String>), S
             std::ptr::write_volatile((record + 1) as *mut u8, flags & !HIDDEN);
         }
     }
-    let records = shown.into_iter().map(|(s, r, _)| (s, r)).collect();
+    let records: Vec<(u32, usize)> = shown.into_iter().map(|(s, r, _)| (s, r)).collect();
+    for &(s, _) in &records {
+        if !cleared.contains(&s) {
+            cleared.push(s);
+        }
+    }
     Ok((Applied { owner, records, old_array, old_counts, new_array, new_counts }, left_out))
 }
 
@@ -356,6 +413,20 @@ fn off(a: &Applied) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_station_is_added_kept_or_left_out() {
+        assert_eq!(place(HIDDEN, None, 7, false), Place::Add);
+        // The title or another mod gave the array back without our entries,
+        // but the station's bit is still as we cleared it.
+        assert_eq!(place(0, None, 7, true), Place::Add);
+        // Another mod copied our entry into its own array.
+        assert_eq!(place(0, Some(7), 7, true), Place::Keep);
+        assert_eq!(place(HIDDEN, Some(7), 7, true), Place::Keep);
+        // The title's own stations are never taken.
+        assert!(matches!(place(0, None, 7, false), Place::LeaveOut(_)));
+        assert!(matches!(place(HIDDEN, Some(8), 7, true), Place::LeaveOut(_)));
+    }
 
     #[test]
     fn the_slot_setting_names_two_stations() {

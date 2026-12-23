@@ -16,6 +16,10 @@ Studio installs into `%LOCALAPPDATA%\Slopcast Studio\`. Its **Game mod** page al
 
 **Uninstalling** Studio from Windows' Apps settings asks whether to take the mod out of the game too (yes by default) and whether to delete your stations (no by default). Installing a newer setup over an older one asks neither and keeps both.
 
+A picture can be a PNG, JPG or WebP of any size: Studio crops it to a square and scales it to 256 x 256, the size the game draws. The game reads stations and pictures when it starts, so restart it after saving.
+
+If the stations don't show up in the game, the reason is in `mods\slopcast\slopcast.log`, in VODKA's folder (`%LOCALAPPDATA%\VODKA`). Versions up to 1.2.0 wrote it to `%APPDATA%\app.skuza.vodka\data\slopcast.log` instead. Attach it when you report a problem.
+
 ### Without Studio
 
 `slopcast-setup-<version>.zip` on the same release page has the command-line installer and the mod. Unzip it, keep `slopcast.dll` beside `slopcast-setup.exe`, then:
