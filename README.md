@@ -12,7 +12,7 @@ Slopcast is a DLL for the mods folder of VODKA, the PC runtime the game runs in.
 2. Open **Slopcast Studio** from the desktop or the Start menu. The first time, it opens on **Game mod**: it has found VODKA's mods folder and your game exe through the VODKA launcher, and checked that the mod can run on that exe. With the game closed, click **Install**.
 3. Make a station: a name, a picture, and some of your own songs (MP3, M4A, OGG, FLAC or WAV). Then start the game, get in a car, and hold **Left arrow** for the station menu.
 
-Studio installs into `%LOCALAPPDATA%\Slopcast Studio\`. Its **Game mod** page also updates the mod when a newer Studio brings a newer one, and **Remove** takes it out of the game and leaves your stations in place.
+Studio installs into `%LOCALAPPDATA%\Slopcast Studio\`. Its **Game mod** page also updates the mod when a newer Studio brings a newer one, and **Remove** takes it out of the game and leaves your stations in place. If something doesn't work, **Report a problem** there sends the log to the author, or saves it as a file, and **Open log** shows it.
 
 **Uninstalling** Studio from Windows' Apps settings asks whether to take the mod out of the game too (yes by default) and whether to delete your stations (no by default). Installing a newer setup over an older one asks neither and keeps both.
 
@@ -56,6 +56,7 @@ Earlier builds kept stations in `mods\radio\` and settings in `mods\slopcast.ini
 | `apps/slopcast` | The mod (`slopcast.dll`) |
 | `apps/slopcast-setup` | The installer for the command line: checks a game exe, installs, verifies and removes the mod |
 | `slopcast-studio` | Slopcast Studio, the app that installs the mod and makes station packs (Tauri; a workspace of its own), and its Windows setup (`installer.nsh`) |
+| `report-worker` | Takes the problem reports Studio sends (Cloudflare Workers) and files them in a private repository |
 | `crates/slopcast-install` | Checking, installing and removing the mod, shared by the installer and Studio |
 | `crates/radiopack` | The station pack format, shared by the mod and Studio |
 | `crates/modsig` | Finds the mod's addresses in any build of the game exe |
