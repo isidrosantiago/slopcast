@@ -38,3 +38,6 @@ node_modules/
 
 # Local working notes, not shared.
 /docs/RADIO-OPEN.md
+
+# The design tool's mock-ups and cache.
+/.impeccable/
