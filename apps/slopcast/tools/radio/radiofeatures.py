@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 BUILD = 0x6af783d4
 DLL = os.path.expandvars(r"%APPDATA%/app.skuza.vodka/cache/images/larp-image-b99f876b74d4a77f.dll")
-LOG = os.path.expandvars(r"%APPDATA%/app.skuza.vodka/data/slopcast.log")
+LOG = os.path.expandvars(r"%LOCALAPPDATA%/VODKA/mods/slopcast/slopcast.log")
 
 # title RVAs (build 0x6af783d4)
 OWNER_GLOBAL = 0xab5cdf8
