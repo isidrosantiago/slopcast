@@ -1,7 +1,8 @@
 //! Carries the mod's DLL inside Studio, so its Mod page can install it: from
 //! `SLOPCAST_DLL` when set, else the workspace's release build
-//! (`cargo build --release` at the top first). Without it Studio still
-//! builds, and its Mod page says this build carries no mod.
+//! (`cargo build --release` at the top first). Without it a release build
+//! stops: nobody could install the mod from it. A debug build (tests, work
+//! on the window) goes on, and its Mod page says it carries no mod.
 
 use std::path::PathBuf;
 
@@ -14,6 +15,9 @@ fn main() {
         let dll = std::fs::canonicalize(&dll).expect("the mod's DLL path");
         println!("cargo::rustc-cfg=has_mod");
         println!("cargo::rustc-env=SLOPCAST_DLL_PATH={}", dll.display());
+    } else if std::env::var("PROFILE").as_deref() == Ok("release") {
+        println!("cargo::error=No mod to carry: {} is missing. Build it first (cargo build --release at the top), or set SLOPCAST_DLL.", dll.display());
+        return;
     } else {
         println!("cargo::warning=No mod to carry: {} is missing. Build it first (cargo build --release at the top), or set SLOPCAST_DLL.", dll.display());
     }
