@@ -9,6 +9,7 @@ mod addr;
 mod detour;
 mod front;
 mod hook;
+mod notice;
 mod overlay;
 mod radio;
 mod radioargs;
