@@ -35,6 +35,10 @@
       <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6"/></svg>
       <span>Settings</span>
     </button>
+    <button id="by" class="by" type="button" role="link" title="Slopcast on GitHub">
+      <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 6.5L4 10l3.5 3.5M12.5 6.5L16 10l-3.5 3.5"/></svg>
+      <span>by isidrosantiago</span>
+    </button>
   </nav>
 
   <div class="stage">
@@ -218,7 +222,66 @@
         </div>
         <button id="change-game" class="btn ghost" type="button">Choose exe…</button>
       </section>
+      <section class="setting">
+        <div class="setting-text">
+          <h2>Log</h2>
+          <p id="log-path" class="path">No log yet</p>
+          <p id="log-when" class="hint"></p>
+        </div>
+        <button id="open-log" class="btn ghost" type="button" disabled>Open log</button>
+      </section>
+      <section class="setting">
+        <div class="setting-text">
+          <h2>Something not working?</h2>
+          <p class="hint">Make a report with the log and what's needed to find the cause.</p>
+        </div>
+        <button id="report-open" class="btn ghost" type="button">Report a problem…</button>
+      </section>
       <p class="hint settings-note">Studio checks that the mod can run on your game exe before it installs, and only reads the exe. It puts <span class="code">slopcast.dll</span> in the mods folder and everything else, your stations included, in <span class="code">slopcast</span> beside it. Remove takes out exactly what was installed and leaves your stations in place.</p>
+    </main>
+
+    <!-- A problem report -->
+    <main id="report" class="view settings" hidden>
+      <button id="report-back" class="back" type="button">
+        <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 5l-5 5 5 5"/></svg>
+        Game mod
+      </button>
+      <header class="lib-head">
+        <div>
+          <h1>Report a problem</h1>
+          <p class="sub">It goes to Slopcast's author, and nobody else sees it. Nothing is sent until you press Send.</p>
+        </div>
+      </header>
+      <form id="report-form" class="report-form" novalidate>
+        <label for="report-kind">What's wrong?</label>
+        <select id="report-kind" aria-describedby="report-kind-err">
+          <option value="">Choose one…</option>
+          <option>My stations don't show in the game</option>
+          <option>A station's picture is missing or wrong</option>
+          <option>No sound, or the wrong sound</option>
+          <option>The game crashes or won't start</option>
+          <option>Something in Studio</option>
+          <option>Something else</option>
+        </select>
+        <p id="report-kind-err" class="err" hidden>Choose what's wrong.</p>
+        <label for="report-text">What happened?</label>
+        <textarea id="report-text" rows="5" maxlength="2000" aria-describedby="report-text-hint" placeholder="What you did, what you expected, and what you saw instead"></textarea>
+        <p id="report-text-hint" class="hint">Plain text only. Links are taken out.</p>
+        <label for="report-contact">Your email <span class="hint">Optional</span></label>
+        <input id="report-contact" type="email" maxlength="254" autocomplete="email" placeholder="name@example.com" aria-describedby="report-contact-err report-contact-hint">
+        <p id="report-contact-err" class="err" hidden>Enter an email address, like name@example.com, or leave it empty.</p>
+        <p id="report-contact-hint" class="hint">Only to answer you about this problem.</p>
+        <details id="report-preview" class="report-preview">
+          <summary>See what's in the report</summary>
+          <p class="hint">Your station names, your mods and the log, which can name songs you played. No music, no pictures, and your Windows account name is taken out of paths. To stop spam, the server keeps a scrambled code of your internet address for a day.</p>
+          <pre id="report-body" tabindex="0" aria-label="The report"></pre>
+        </details>
+        <div class="report-act">
+          <button id="report-send" class="btn primary" type="submit">Send report</button>
+          <button id="report-save" class="btn ghost" type="button">Save as a file</button>
+          <p id="report-done" class="hint" role="status"></p>
+        </div>
+      </form>
     </main>
 
     <div id="dropzone" class="dropzone" hidden>

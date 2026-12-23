@@ -48,10 +48,10 @@ const setAccent = (el, a) => {
 function show(name) {
   view = name;
   if (!$("toast-act").hidden) hideToast();
-  for (const v of ["library", "station", "settings", "modpage"]) $(v).hidden = v !== name;
+  for (const v of ["library", "station", "settings", "modpage", "report"]) $(v).hidden = v !== name;
   $("nav-library").setAttribute("aria-current", String(name === "library" && "page"));
   $("nav-settings").setAttribute("aria-current", String(name === "settings" && "page"));
-  $("nav-mod").setAttribute("aria-current", String(name === "modpage" && "page"));
+  $("nav-mod").setAttribute("aria-current", String((name === "modpage" || name === "report") && "page"));
   if (name === "modpage") {
     localStorage.setItem("sawModPage", "1");
     if (!gameCheck && modStatus?.game) checkGame();
@@ -196,7 +196,98 @@ function setRunning(on) {
 async function modRefresh() {
   modStatus = await invoke("mod_status");
   renderMod();
+  renderLog(await invoke("mod_log"));
 }
+
+/** The mod's log, with what it did the last time the game ran. */
+function renderLog(log) {
+  $("log-path").textContent = log ? log.path : "No log yet";
+  $("log-when").textContent = log
+    ? `Last written ${new Date(log.written * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}. If your stations don't show in the game, it says why.`
+    : "The mod writes it when the game starts.";
+  $("open-log").disabled = !log;
+}
+
+// ---------------------------------------------------------------- report
+
+let reportCode = "";
+let reportSent = false;
+
+/** What the player wrote, with the report's code (no letters or digits that look alike). */
+function reportSaid() {
+  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  reportCode ||= "SC-" + [...crypto.getRandomValues(new Uint8Array(4))].map((b) => letters[b % letters.length]).join("");
+  return { code: reportCode, kind: $("report-kind").value, text: $("report-text").value, email: $("report-contact").value };
+}
+
+async function previewReport() {
+  if (!$("report-preview").open) return;
+  try {
+    $("report-body").textContent = await invoke("make_report", { said: reportSaid() });
+  } catch (e) {
+    $("report-body").textContent = String(e);
+  }
+}
+
+/** Empty, or an address; Studio's own side checks it again. */
+const emailOk = () => /^$|^[\w.%+-]+@([a-z\d-]+\.)+[a-z]{2,}$/i.test($("report-contact").value.trim());
+
+function showEmailErr(bad) {
+  $("report-contact-err").hidden = !bad;
+  if (bad) $("report-contact").setAttribute("aria-invalid", "true");
+  else $("report-contact").removeAttribute("aria-invalid");
+}
+
+/** Whether the form can go; shows what to put right. */
+function reportReady() {
+  const missing = !$("report-kind").value;
+  $("report-kind-err").hidden = !missing;
+  $("report-kind").setAttribute("aria-invalid", String(missing));
+  const badEmail = !emailOk();
+  showEmailErr(badEmail);
+  if (missing) $("report-kind").focus();
+  else if (badEmail) $("report-contact").focus();
+  return !missing && !badEmail;
+}
+
+/** Sends the report, or saves it in Downloads. A sent one can't be sent again. */
+async function finishReport(command, doing, done) {
+  if (!reportReady()) return;
+  $("report-send").disabled = $("report-save").disabled = true;
+  $("report-done").className = "hint";
+  $("report-done").textContent = doing;
+  let sent = false;
+  try {
+    const result = await invoke(command, { said: reportSaid() });
+    $("report-done").textContent = done(result);
+    sent = command === "send_report";
+  } catch (err) {
+    $("report-done").className = "err";
+    $("report-done").textContent = String(err);
+  } finally {
+    $("report-save").disabled = false;
+    $("report-send").disabled = sent;
+    reportSent = sent || reportSent;
+  }
+}
+
+const sendReport = () => finishReport("send_report", "Sending…", () => `Sent, thank you. Its code is ${reportCode}: give it if you ask about this problem.`);
+const saveReport = () => finishReport("save_report", "Saving…", (path) => `Saved as ${path}. Its code is ${reportCode}.`);
+
+/** The report page. After one was sent it starts a new one, with a code of its own. */
+function openReport() {
+  $("report-done").textContent = "";
+  if (reportSent) {
+    $("report-form").reset();
+    reportCode = "";
+    reportSent = $("report-send").disabled = false;
+    $("report-preview").open = false;
+  }
+  show("report");
+  $("report-kind").focus();
+}
+
+const open = (command) => invoke(command).catch((e) => toast(String(e), true));
 
 /** What each state says, on the page, in the sidebar and above the library. */
 function modWords(st) {
@@ -861,7 +952,20 @@ $("new").onclick = () => newStation();
 $("nav-library").onclick = $("back").onclick = () => leave(() => show("library"));
 $("nav-settings").onclick = () => leave(() => show("settings"));
 $("change-mods").onclick = chooseMods;
-$("nav-mod").onclick = $("lib-mod-go").onclick = () => leave(() => show("modpage"));
+$("nav-mod").onclick = $("lib-mod-go").onclick = () => leave(() => (show("modpage"), modRefresh()));
+$("open-log").onclick = () => open("open_log");
+$("report-open").onclick = openReport;
+$("report-back").onclick = () => show("modpage");
+$("report-form").onsubmit = (e) => (e.preventDefault(), sendReport());
+$("report-save").onclick = saveReport;
+$("report-contact").onblur = () => showEmailErr(!emailOk());
+$("report-contact").oninput = () => emailOk() && showEmailErr(false);
+$("report-kind").onchange = () => {
+  $("report-kind-err").hidden = true;
+  $("report-kind").removeAttribute("aria-invalid");
+};
+$("report-form").onchange = $("report-preview").ontoggle = previewReport;
+$("by").onclick = () => open("open_repo");
 $("mod-install").onclick = installMod;
 $("mod-remove").onclick = removeMod;
 $("change-game").onclick = chooseGame;

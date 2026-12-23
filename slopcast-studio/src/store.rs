@@ -76,6 +76,12 @@ pub(crate) fn mods_from_launcher_config(text: &str) -> Option<PathBuf> {
     launcher_path(text, "larpExe")?.parent().map(|d| d.join("mods"))
 }
 
+/// The folder VODKA is in: its launcher's, else the one the mods folder is in.
+pub fn loader_dir(mods: &Path) -> Option<PathBuf> {
+    let exe = launcher_config().and_then(|t| launcher_path(&t, "larpExe")).filter(|p| p.is_file());
+    exe.as_deref().and_then(Path::parent).or_else(|| mods.parent()).map(Path::to_path_buf)
+}
+
 /// The game exe and where it came from: "chosen" (here) or "launcher" (the
 /// largest exe in the launcher's game folder).
 #[derive(Clone, Debug, Serialize)]
@@ -91,6 +97,33 @@ pub fn find_game_exe(settings: &Path) -> Option<GameExe> {
     }
     let dir = launcher_path(&launcher_config()?, "gameDir")?;
     slopcast_install::find_exe(&dir).map(|path| GameExe { path, source: "launcher" })
+}
+
+/// The mod's log: its path, and when it was last written (Unix seconds).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Log {
+    pub path: PathBuf,
+    pub written: u64,
+}
+
+/// The log of the mod's last run. The mod writes it in its own folder; up
+/// to 1.2.0 it was in VODKA's data folder (as now, when the mod's folder
+/// cannot be written). With both there, the newer one.
+pub fn find_log(mods: &Path) -> Option<Log> {
+    let data = launcher_config().and_then(|t| launcher_path(&t, "dataDir")).or_else(|| Some(PathBuf::from(std::env::var_os("APPDATA")?).join("app.skuza.vodka").join("data")));
+    newest_log(std::iter::once(slopcast_install::home(mods)).chain(data))
+}
+
+fn newest_log(folders: impl Iterator<Item = PathBuf>) -> Option<Log> {
+    folders
+        .filter_map(|d| {
+            let path = d.join("slopcast.log");
+            let meta = std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file)?;
+            let written = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+            Some(Log { path, written })
+        })
+        .max_by_key(|l| l.written)
 }
 
 /// Remembers `exe` as the game exe.
@@ -386,6 +419,25 @@ pub fn commit(radio: &Path, staging: &Path, replaces: Option<&Path>, station: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newer_log_is_the_one_shown() {
+        let root = std::env::temp_dir().join(format!("slopcast-log-{}", std::process::id()));
+        let (new, old) = (root.join("mods"), root.join("data"));
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::create_dir_all(&old).unwrap();
+        let find = || newest_log([new.clone(), old.clone()].into_iter());
+        assert_eq!(find(), None);
+        let write = |dir: &Path, secs: u64| {
+            let f = std::fs::File::create(dir.join("slopcast.log")).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        };
+        write(&old, 2_000);
+        assert_eq!(find().unwrap().path, old.join("slopcast.log"));
+        write(&new, 3_000);
+        assert_eq!(find(), Some(Log { path: new.join("slopcast.log"), written: 3_000 }));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn the_launchers_mods_folder() {
