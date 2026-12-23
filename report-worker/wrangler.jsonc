@@ -1,0 +1,22 @@
+{
+  // Takes problem reports from Slopcast Studio and files them in a private
+  // GitHub repository. README.md says how to set it up.
+  "name": "slopcast-reports",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Requests aren't logged: they come with the sender's address.
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "GATE", "class_name": "Gate" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Gate"] }],
+  "vars": {
+    // "off" stops taking reports; Studio then offers to save the file.
+    "REPORTS": "on",
+    "REPO": "isidrosantiago/slopcast-reports",
+    "PER_HOUR": 3,
+    "PER_DAY": 10,
+    "ALL_PER_DAY": 100
+  }
+  // The secret GITHUB_TOKEN is set with `wrangler secret put GITHUB_TOKEN`.
+}
