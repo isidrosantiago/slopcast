@@ -78,16 +78,30 @@ fn apply_settings(dir: &Path, dll: &Path) {
     }
 }
 
-/// Where the log, the per-save files and the panel dumps go: the loader's
+/// Where the research logs (`radio-*.log`) and the panel dumps go: the loader's
 /// data folder when the environment names one (`LARP_DATA_DIR`: per test
 /// run in our harness), else the mod's folder.
 fn home(dir: &Path) -> PathBuf {
     std::env::var_os("LARP_DATA_DIR").map_or_else(|| dir.to_path_buf(), PathBuf::from)
 }
 
+/// Where the log is.
+static LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn log_path() -> Option<&'static Path> {
+    LOG.get().map(PathBuf::as_path)
+}
+
+/// The log goes in the mod's folder, where the README sends players: VODKA's
+/// launcher always sets `LARP_DATA_DIR`, so [`home`] would put it out of
+/// sight. That one is used when the mod's folder cannot be written.
 fn init_log(dir: &Path) {
-    let path = std::env::var_os("SLOPCAST_LOG").map_or_else(|| home(dir).join("slopcast.log"), PathBuf::from);
-    if let Ok(file) = std::fs::File::create(&path) {
+    let places = match std::env::var_os("SLOPCAST_LOG") {
+        Some(p) => vec![PathBuf::from(p)],
+        None => vec![dir.join("slopcast.log"), home(dir).join("slopcast.log")],
+    };
+    if let Some((path, file)) = places.into_iter().find_map(|p| std::fs::File::create(&p).ok().map(|f| (p, f))) {
+        let _ = LOG.set(path);
         let _ = tracing_subscriber::fmt().with_writer(std::sync::Mutex::new(file)).with_ansi(false).with_target(true).try_init();
     }
 }

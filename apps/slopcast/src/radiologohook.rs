@@ -69,7 +69,8 @@ const INDEX_KEY: u64 = (1 << 41) - 1;
 const ALIAS_EVERY_MS: u64 = 3000;
 /// R8G8B8A8_UNORM.
 const FORMAT_RGBA8: u8 = 28;
-/// Attempts to make one texture before giving up on it.
+/// Failed attempts to make one texture before giving up on it (waiting for
+/// the template's texture to load is not one).
 const ATTEMPTS_MAX: u32 = 10;
 
 /// One of our stations' logos: its key, the station (index into
@@ -234,8 +235,9 @@ fn writable(at: usize, len: usize) -> bool {
 }
 
 /// On the mod's native hook (a script thread): makes our stations'
-/// textures, one per call, trying a failed one again every two seconds (at
-/// most [`ATTEMPTS_MAX`] times) while the template's texture is not loaded.
+/// textures, one per call. While the template's texture is not loaded it
+/// looks again every two seconds, for as long as it takes; a failure is
+/// tried again at most [`ATTEMPTS_MAX`] times.
 pub fn tick(image: usize) {
     if !crate::radio::ready() || IMAGE.load(Ordering::Relaxed) == 0 {
         return;
@@ -255,14 +257,22 @@ pub fn tick(image: usize) {
     if now < NEXT_TRY_MS.load(Ordering::Relaxed) {
         return;
     }
-    let n = logo.attempts.fetch_add(1, Ordering::Relaxed) + 1;
     let station = &crate::radio::stations()[logo.station];
     match make_texture(image, template, &station.logo) {
         Ok(t) => {
             logo.texture.store(t, Ordering::Release);
             status(format!("{:?}: texture {t:#x} made and filled; drawn for key {:#018x}", station.name, logo.key));
         }
-        Err(e) => {
+        Err(NotMade::Waiting(e)) => {
+            NEXT_TRY_MS.store(now + 2000, Ordering::Relaxed);
+            // Said once, not every two seconds.
+            let text = format!("waiting to make the logos: {e}");
+            if *STATUS.lock().unwrap_or_else(|e| e.into_inner()) != text {
+                status(text);
+            }
+        }
+        Err(NotMade::Failed(e)) => {
+            let n = logo.attempts.fetch_add(1, Ordering::Relaxed) + 1;
             NEXT_TRY_MS.store(now + 2000, Ordering::Relaxed);
             status(format!("{:?}: attempt {n}: not made: {e}", station.name));
         }
@@ -368,34 +378,54 @@ fn aliases(image: usize, logos: &[Logo], template: u64) {
     }
 }
 
+/// Why a texture was not made.
+#[derive(Debug)]
+enum NotMade {
+    /// The template's texture is not loaded yet: it can still come.
+    Waiting(String),
+    Failed(String),
+}
+
+impl From<String> for NotMade {
+    fn from(e: String) -> Self {
+        NotMade::Failed(e)
+    }
+}
+
+impl From<&str> for NotMade {
+    fn from(e: &str) -> Self {
+        NotMade::Failed(e.into())
+    }
+}
+
 /// A 256 x 256 texture of `rgba`, described as the texture of `donor`'s
 /// logo (the template) but RGBA8, one level, not tiled.
-fn make_texture(image: usize, donor: u64, rgba: &[u8]) -> Result<usize, String> {
+fn make_texture(image: usize, donor: u64, rgba: &[u8]) -> Result<usize, NotMade> {
     if donor == 0 {
         return Err("no template logo key (SLOPCAST_LOGO_SWAP, or the menu's first entry)".into());
     }
     if rgba.len() != 256 * 256 * 4 {
-        return Err(format!("the logo has {} bytes, not 256 x 256 RGBA", rgba.len()));
+        return Err(format!("the logo has {} bytes, not 256 x 256 RGBA", rgba.len()).into());
     }
     // The donor's texture, as image_from_key finds it.
     // SAFETY: the title's lookup of a texture by key, with its argument.
     let find: extern "C" fn(u64) -> usize = unsafe { std::mem::transmute(image + TEX_FIND) };
     let info = find(donor);
     if info == 0 {
-        return Err(format!("the donor {donor:#018x} is not found yet"));
+        return Err(NotMade::Waiting(format!("the donor {donor:#018x} is not found yet")));
     }
     let slot = read::<2>(info + 6).map(u16::from_le_bytes).ok_or("the texinfo cannot be read")? as usize;
     let slots = read::<8>(image + TEX_SLOTS).map(u64::from_le_bytes).ok_or("the slot table cannot be read")? as usize;
     let texture = read::<8>(slots + slot * 16).map(u64::from_le_bytes).ok_or("the slot cannot be read")? as usize;
     if texture == 0 {
-        return Err(format!("the donor's slot {slot} holds no texture yet"));
+        return Err(NotMade::Waiting(format!("the donor's slot {slot} holds no texture yet")));
     }
     let mut desc = read::<16>(texture + 0x38).ok_or("the donor's description cannot be read")?;
     let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(" ");
     status(format!("donor texture {texture:#x} (slot {slot}): description {}", hex(&desc)));
     let (w, h) = (u16::from_le_bytes([desc[0], desc[1]]), u16::from_le_bytes([desc[2], desc[3]]));
     if (w, h) != (256, 256) {
-        return Err(format!("the donor is {w}x{h}, not 256x256: nothing made"));
+        return Err(format!("the donor is {w}x{h}, not 256x256: nothing made").into());
     }
     desc[7] = FORMAT_RGBA8;
     desc[8] = 0;
@@ -428,7 +458,7 @@ fn make_texture(image: usize, donor: u64, rgba: &[u8]) -> Result<usize, String> 
     status(format!("locked: rows at {rows:#x}, pitch {pitch}"));
     if rows == 0 || !(1024..=65536).contains(&pitch) || !writable(rows, pitch * 255 + 1024) {
         unlock(&mut block);
-        return Err(format!("the lock gave rows {rows:#x} with pitch {pitch}: not written (the texture stays, unused)"));
+        return Err(format!("the lock gave rows {rows:#x} with pitch {pitch}: not written (the texture stays, unused)").into());
     }
     for y in 0..256 {
         // SAFETY: the locked rows, checked committed and writable above;
@@ -461,7 +491,7 @@ fn stations(image: usize) -> Vec<(u64, u32)> {
 
 /// Detours `image_from_key` and starts the log writer.
 pub fn install(image: usize, dir: &Path) {
-    if read::<9>(image + IMAGE_FROM_KEY) != Some(ENTRY) {
+    if !crate::detour::starts_as(image + IMAGE_FROM_KEY, &ENTRY) {
         tracing::warn!("radio logo hook: image_from_key at title+{IMAGE_FROM_KEY:#x} does not start as expected; off");
         return;
     }
@@ -489,7 +519,7 @@ pub fn install(image: usize, dir: &Path) {
         let at = image + LOGO_REQUEST;
     if SWAP_FROM.load(Ordering::Relaxed) == 0 {
         tracing::warn!("radio logo hook: no template key (SLOPCAST_LOGO_SWAP): logos may vanish after a tab switch");
-    } else if read::<8>(at) != Some(LOGO_REQUEST_ENTRY) {
+    } else if !crate::detour::starts_as(at, &LOGO_REQUEST_ENTRY) {
         tracing::warn!("radio logo hook: the logo request at title+{LOGO_REQUEST:#x} does not start as expected; logos may vanish after a tab switch");
     // SAFETY: the start of a title function, its first bytes checked (8
     // pushes, nothing relative); the hook passes all four argument

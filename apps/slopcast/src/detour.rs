@@ -116,15 +116,74 @@ fn near_target(i: &Instruction) -> Option<u64> {
     matches!(i.op0_kind(), OpKind::NearBranch16 | OpKind::NearBranch32 | OpKind::NearBranch64).then(|| i.near_branch_target())
 }
 
+/// Where the jump at `at` goes, if `at` starts with one another mod's hook
+/// writes: `jmp rel32`, or `jmp [rip+0]` and the address.
+///
+/// # Safety
+/// 14 bytes at `at` are readable.
+pub unsafe fn jump_target(at: usize) -> Option<usize> {
+    // SAFETY: by contract.
+    let b = unsafe { std::slice::from_raw_parts(at as *const u8, 14) };
+    match b {
+        [0xe9, r0, r1, r2, r3, ..] => Some((at + 5).wrapping_add_signed(i32::from_le_bytes([*r0, *r1, *r2, *r3]) as isize)),
+        [0xff, 0x25, 0, 0, 0, 0, rest @ ..] => Some(u64::from_le_bytes(rest.try_into().ok()?) as usize),
+        _ => None,
+    }
+}
+
+/// Whether the function at `at` starts with `entry` (at most 14 bytes), or
+/// with another mod's hook over it ([`jump_target`]), which can be chained.
+pub fn starts_as(at: usize, entry: &[u8]) -> bool {
+    if !crate::title::readable(at, 14) {
+        return false;
+    }
+    // SAFETY: 14 readable bytes, checked just above.
+    unsafe { std::slice::from_raw_parts(at as *const u8, 14).starts_with(entry) || jump_target(at).is_some() }
+}
+
 /// Detours the function at `target` to `hook`; `original` gets a callable
 /// copy of the function's start (the trampoline). `end` bounds the
 /// instructions displaced (larp's meaning); a branch back into them from
 /// the next 1 KB is looked for as well.
 ///
+/// A function another mod has already hooked ([`jump_target`]) is chained:
+/// `original` is that mod's hook, which goes on to the title's code. One
+/// hooked by another mod while this looks at it is looked at again.
+///
 /// # Safety
 /// `target` is the start of a function of the mapped title, readable for
 /// 1 KB; `hook` has its signature.
 pub unsafe fn detour_found(target: usize, end: usize, hook: usize, original: &AtomicUsize) -> Result<(), DetourError> {
+    let mut tries = 0;
+    loop {
+        // SAFETY: by contract.
+        match unsafe { try_detour(target, end, hook, original) } {
+            Err(DetourError::Mismatch(_)) if tries < 5 => tries += 1,
+            r => return r,
+        }
+    }
+}
+
+/// [`detour_found`], once: `Mismatch` when the function's first bytes
+/// changed meanwhile.
+///
+/// # Safety
+/// As [`detour_found`].
+unsafe fn try_detour(target: usize, end: usize, hook: usize, original: &AtomicUsize) -> Result<(), DetourError> {
+    // SAFETY: by contract the first bytes are readable.
+    let before = unsafe { (target as *const [u8; 14]).read_unaligned() };
+    // SAFETY: by contract the first bytes are code.
+    if let Some(next) = unsafe { jump_target(target) } {
+        let stub = stub_near(target)?;
+        let mut code = [0xccu8; STUB];
+        code[..6].copy_from_slice(&[0xff, 0x25, 0, 0, 0, 0]);
+        code[6..14].copy_from_slice(&(hook as u64).to_le_bytes());
+        // SAFETY: the stub is ours, fresh, writable and executable.
+        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, STUB) };
+        original.store(next, Ordering::Release);
+        // SAFETY: by contract `target` is title code.
+        return unsafe { jump_to(target, stub, &before) };
+    }
     // SAFETY: by contract the first bytes are code.
     let first = unsafe { decode(target, (end - target).clamp(16, 0x60)) };
     let mut len = 0usize;
@@ -161,12 +220,21 @@ pub unsafe fn detour_found(target: usize, end: usize, hook: usize, original: &At
     // SAFETY: the stub is ours, fresh, writable and executable.
     unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, STUB) };
     original.store(stub + tramp, Ordering::Release);
+    // SAFETY: by contract `target` is title code.
+    unsafe { jump_to(target, stub, &before) }
+}
+
+/// Writes `jmp stub` over the start of `target`, if it still holds `before`.
+///
+/// # Safety
+/// `target` is code; `stub` is within rel32 reach of it.
+unsafe fn jump_to(target: usize, stub: usize, before: &[u8]) -> Result<(), DetourError> {
     let rel = (stub as i64 - (target as i64 + 5)) as i32;
     let mut jump = [0x90u8; 5];
     jump[0] = 0xe9;
     jump[1..5].copy_from_slice(&rel.to_le_bytes());
     // SAFETY: by contract `target` is title code; written with the other threads stopped.
-    unsafe { write_stopped(target, &jump, None) }
+    unsafe { write_stopped(target, &jump, Some(before)) }
 }
 
 /// Writes `bytes` at `at` with every other thread of the process suspended
@@ -203,7 +271,7 @@ unsafe fn write_stopped(at: usize, bytes: &[u8], expected: Option<&[u8]>) -> Res
         }
         if !inside {
             // A second mod might have claimed this call during startup.
-            // SAFETY: the mapped code was already checked by patch().
+            // SAFETY: the caller read these bytes before.
             if expected.is_some_and(|before| unsafe { std::slice::from_raw_parts(at as *const u8, before.len()) } != before) {
                 resume(&handles);
                 return Err(DetourError::Mismatch(at));
@@ -276,6 +344,53 @@ mod tests {
     extern "C" fn hooked(a: u64, b: u64) -> u64 {
         let f: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
         f(a, b) + 1000
+    }
+
+    #[test]
+    fn a_hooked_function_is_chained() {
+        static FIRST: AtomicUsize = AtomicUsize::new(0);
+        static SECOND: AtomicUsize = AtomicUsize::new(0);
+        extern "C" fn one() -> u64 {
+            1
+        }
+        extern "C" fn plus_ten() -> u64 {
+            let f: extern "C" fn() -> u64 = unsafe { std::mem::transmute(SECOND.load(Ordering::Acquire)) };
+            f() + 10
+        }
+        // A function already hooked: `jmp [rip+0]; one`.
+        let at = stub_near(one as *const () as usize).unwrap();
+        let mut code = [0x90u8; STUB];
+        code[..6].copy_from_slice(&[0xff, 0x25, 0, 0, 0, 0]);
+        code[6..14].copy_from_slice(&(one as *const () as u64).to_le_bytes());
+        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, STUB) };
+        let f: extern "C" fn() -> u64 = unsafe { std::mem::transmute(at) };
+        unsafe { detour_found(at, at + 0x30, plus_ten as *const () as usize, &SECOND) }.unwrap();
+        assert_eq!(f(), 11);
+        // And our `jmp rel32` is chained the same way.
+        assert!(unsafe { jump_target(at) }.is_some());
+        assert!(starts_as(at, &[0x56, 0x57]), "hooked: whatever its own first bytes were");
+        unsafe { detour_found(at, at + 0x30, one as *const () as usize, &FIRST) }.unwrap();
+        assert_eq!(f(), 1);
+    }
+
+    #[test]
+    fn a_start_is_known_by_its_bytes() {
+        let code = [0x56u8, 0x57, 0x48, 0x83, 0xec, 0x38, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90];
+        let at = code.as_ptr() as usize;
+        assert!(starts_as(at, &code[..6]));
+        assert!(!starts_as(at, &[0x55, 0x56]));
+        assert!(!starts_as(0, &code[..6]));
+    }
+
+    #[test]
+    fn code_changed_meanwhile_is_not_written_over() {
+        let at = stub_near(a_start_is_known_by_its_bytes as *const () as usize).unwrap();
+        // SAFETY: our own fresh stub.
+        let now = unsafe { (at as *const [u8; 14]).read_unaligned() };
+        let mut before = now;
+        before[0] ^= 1;
+        assert_eq!(unsafe { jump_to(at, at, &before) }, Err(DetourError::Mismatch(at)));
+        assert_eq!(unsafe { (at as *const [u8; 14]).read_unaligned() }, now);
     }
 
     #[test]

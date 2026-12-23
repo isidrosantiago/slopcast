@@ -842,7 +842,7 @@ fn feeder() {
 /// Detours the decoder's output step.
 pub fn install(image: usize) {
     let at = image + OPUS_OUTPUT;
-    if read::<6>(at) != Some(OPUS_OUTPUT_ENTRY) {
+    if !crate::detour::starts_as(at, &OPUS_OUTPUT_ENTRY) {
         tracing::warn!("radio engine: the Opus output step at title+{OPUS_OUTPUT:#x} does not start as expected; off");
         return;
     }
