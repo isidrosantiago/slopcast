@@ -92,6 +92,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .btn:disabled { opacity: 0.4; cursor: default; }
 .btn:focus-visible, .nav-item:focus-visible, .side-row:focus-visible, .tile:focus-visible, .back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn.primary { background: var(--accent); color: var(--ink-on-accent); }
+.btn.primary:disabled { background: var(--surface-2); color: var(--text-2); opacity: 0.7; }
 .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
 .btn.ghost { border-color: var(--line-2); }
 .btn.ghost:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06); }
@@ -220,7 +221,6 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .tile.add.first .tile-meta { color: var(--text-2); }
 .slot { pointer-events: none; }
 .slot .cover { box-shadow: none; background: rgba(196, 212, 235, 0.04); border: 1px solid var(--line); }
-.lib-head .btn { margin-left: auto; }
 .btn.square { width: 36px; padding: 0; }
 
 /* ------------------------------------------------------- station page */
@@ -233,14 +233,14 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   position: absolute; inset: -20%; z-index: -2;
   width: 140%; height: 140%;
   filter: blur(56px) saturate(1.7);
-  opacity: 0.72;
+  opacity: 0.6;
   animation: wash-in 0.7s var(--ease) both;
 }
 .hero::after {
   content: ""; position: absolute; inset: 0; z-index: -1;
   background:
     linear-gradient(to bottom, transparent 30%, var(--bg) 100%),
-    linear-gradient(to right, rgba(19, 24, 32, 0.4), transparent 60%);
+    linear-gradient(to right, rgba(19, 24, 32, 0.55), rgba(19, 24, 32, 0.25) 60%, transparent);
 }
 .back {
   display: inline-flex; align-items: center; gap: 4px;
@@ -285,7 +285,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .count { position: absolute; right: 19px; top: 50%; pointer-events: none; transform: translateY(-50%); font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 0.15s; }
 .name-wrap:focus-within .count { opacity: 1; }
 .count.full { color: var(--amber); }
-.hero-meta { margin-top: 4px; font-size: 15px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.hero-meta { margin-top: 4px; font-size: 15px; color: var(--text); font-variant-numeric: tabular-nums; }
 .hero-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
 
 .seg-field { margin: 0; padding: 0; border: 0; }
@@ -319,9 +319,20 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .mini-switch input:checked + .knob::after { transform: translateX(14px); background: var(--ink-on-accent); }
 .mini-switch input:focus-visible + .knob { outline: 2px solid var(--accent); outline-offset: 2px; }
 .mini-switch input:disabled + .knob { opacity: 0.6; }
-.tile.off .cover img, .side-row.off img { filter: grayscale(1); opacity: 0.45; }
+.tile.off .cover img, .side-row.off img { filter: grayscale(1); opacity: 0.6; }
 .tile.off .tile-name, .side-row.off .side-name { color: var(--text-2); }
 .off-note { margin-bottom: 20px; padding: 12px 14px; color: var(--text-2); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+
+/* A small window gives its height to the songs, not the hero. */
+@media (max-width: 980px), (max-height: 680px) {
+  .hero { padding: 14px 32px 20px; }
+  .hero-row { grid-template-columns: 132px 1fr; gap: 22px; margin-top: 12px; }
+  .cover-pick { width: 132px; height: 132px; }
+  .cover-hint { padding: 8px; font-size: 12px; }
+  .hero-tools { margin-top: 12px; gap: 8px; }
+  #logo-choose { width: 36px; padding: 0; }
+  #logo-choose span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 
 .page { padding: 4px 32px 40px; }
 .alert {
@@ -335,15 +346,25 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 
 .songs-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .songs-head h2 { font-size: 18px; font-weight: 750; }
-.songs-head .meta { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .songs-head .btn { margin-left: auto; }
 
 .table-head, .song { display: grid; grid-template-columns: 36px minmax(0, 1.2fr) minmax(0, 1fr) 56px 100px; gap: 8px; align-items: center; padding: 0 8px; }
 .table-head { padding-bottom: 8px; border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 650; color: var(--text-3); }
 .table-head .r { text-align: right; }
+.table-head span:first-child { text-align: center; }
 .song { min-height: 46px; border-bottom: 1px solid var(--line); transition: background-color 0.15s; }
 .song:hover, .song:focus-within { background: rgba(255, 255, 255, 0.03); }
 .song .n { color: var(--text-3); font-variant-numeric: tabular-nums; text-align: center; }
+/* The number is the handle: hovering the row turns it into a grip to drag the song by. */
+.song .n { position: relative; align-self: stretch; display: grid; place-items: center; cursor: grab; }
+.song .n .i { position: absolute; opacity: 0; fill: currentColor; stroke: none; }
+.song:hover .n .i { opacity: 1; color: var(--text-2); }
+.song:hover .n .num { opacity: 0; }
+.song.dragging { opacity: 0.4; }
+.song.drop-before { box-shadow: 0 -2px 0 var(--accent); }
+.song.drop-after { box-shadow: 0 2px 0 var(--accent); }
+.song.bad .num { color: var(--red); font-weight: 750; }
+.song-err { grid-column: 2 / -1; margin-top: -6px; padding-bottom: 9px; font-size: 13px; color: var(--red); }
 .song.new .n { color: var(--accent-text); font-weight: 750; }
 .song input {
   min-width: 0; margin-left: -9px; padding: 6px 8px;
@@ -402,6 +423,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .setting h2 { font-size: 15px; font-weight: 700; margin-bottom: 4px; }
 .path { word-break: break-all; color: var(--text); }
 .settings-note { max-width: 720px; margin-top: 14px; }
+.setting-more { margin-top: 10px; }
 .setting + .setting { margin-top: 12px; }
 
 /* ------------------------------------------------------------ the mod */
@@ -443,6 +465,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 }
 
 .toast {
+  display: flex; align-items: center; gap: 14px;
   position: fixed; right: 24px; bottom: 76px; z-index: 30;
   max-width: 420px; padding: 12px 16px;
   background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 8px;

@@ -30,6 +30,8 @@ const ICON = {
   plug: '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 3v4M13 3v4M5 7h10v3a5 5 0 0 1-10 0zM10 15v2.5"/></svg>',
 };
 
+const GRIP = '<svg class="i" viewBox="0 0 20 20" aria-hidden="true"><circle cx="7.5" cy="5" r="1.4"/><circle cx="12.5" cy="5" r="1.4"/><circle cx="7.5" cy="10" r="1.4"/><circle cx="12.5" cy="10" r="1.4"/><circle cx="7.5" cy="15" r="1.4"/><circle cx="12.5" cy="15" r="1.4"/></svg>';
+
 const songs = (n) => `${n} song${n === 1 ? "" : "s"}`;
 const minutes = (sec) => {
   const m = Math.round(sec / 60);
@@ -45,6 +47,7 @@ const setAccent = (el, a) => {
 
 function show(name) {
   view = name;
+  if (!$("toast-act").hidden) hideToast();
   for (const v of ["library", "station", "settings", "modpage"]) $(v).hidden = v !== name;
   $("nav-library").setAttribute("aria-current", String(name === "library" && "page"));
   $("nav-settings").setAttribute("aria-current", String(name === "settings" && "page"));
@@ -91,9 +94,9 @@ async function refresh() {
 
 function renderLibrary() {
   const n = stations.length;
-  $("lib-sub").textContent = !mods ? "No mods folder yet" : n ? `${n} station${n === 1 ? "" : "s"} in your mods folder` : "No stations yet";
+  $("lib-sub").hidden = !n;
+  $("lib-sub").textContent = `${n} station${n === 1 ? "" : "s"} in your mods folder`;
   $("nav-count").textContent = n || "";
-  $("lib-new").hidden = !n;
   $("lib-empty").hidden = !!n;
   $("empty-title").textContent = mods ? "Make your first station" : "First, find your mods folder";
   $("empty-text").textContent = mods
@@ -142,7 +145,6 @@ function quickSwitch(s) {
   const input = label.querySelector("input");
   input.checked = s.enabled;
   input.setAttribute("aria-label", `${s.name} in the game`);
-  setAccent(label, s.accent);
   input.onchange = async () => {
     input.disabled = true;
     if (!(await toggleStation(s.folder, input.checked))) input.checked = !input.checked;
@@ -207,9 +209,9 @@ function modWords(st) {
     case "outdated":
       return { title: "An update is ready", text: `The mod in your mods folder isn't the one that comes with this Studio (${v}). Update it to get the latest fixes.`, nav: "Update", act: "Update", prompt: "A newer <strong>Slopcast</strong> comes with this Studio." };
     case "other":
-      return { title: "A copy Studio didn't install", text: `${st.files.join(" and ")} is already in the mods folder, put there by hand. Installing sets it aside (renamed, so the game skips it) and puts Slopcast ${v} in its place.`, nav: "Off", act: "Install", prompt: "Your mods folder has a copy of <strong>Slopcast</strong> that Studio didn't install." };
+      return { title: "A copy Studio didn't install", text: `${st.files.join(" and ")} is already in the mods folder, put there by hand. Installing sets it aside (renamed, so the game skips it) and puts Slopcast ${v} in its place.`, nav: "Check", act: "Install", prompt: "Your mods folder has a copy of <strong>Slopcast</strong> that Studio didn't install." };
     default:
-      return { title: "Not installed", text: "The game won't play your stations until the mod is installed.", nav: "Off", act: "Install", prompt: "<strong>Slopcast isn't installed</strong>, so the game won't play these stations yet." };
+      return { title: "Not installed", text: "The game won't play your stations until the mod is installed.", nav: "Not installed", act: "Install", prompt: "<strong>Slopcast isn't installed</strong>, so the game won't play these stations yet." };
   }
 }
 
@@ -370,7 +372,15 @@ async function loadStation(folder) {
       tracks: (s.tracks || []).map((t) => ({ src: "existing", file: t.file, title: t.title || "", artist: t.artist || "", seconds: t.seconds || 0, lufs: t.lufs, kind: t.kind })),
       dirty: false,
     };
-    showStation(l.problems);
+    // A problem that names a song is also shown on that song's row.
+    const problems = l.problems.map((p) => {
+      const m = /^track (\d+): (.*)$/s.exec(p);
+      if (!m) return p;
+      const t = current.tracks[m[1] - 1];
+      if (t) t.problem = m[2];
+      return `Song ${m[1]}: ${m[2]}`;
+    });
+    showStation(problems);
   } catch (e) {
     toast(String(e), true);
   }
@@ -443,7 +453,7 @@ function dirtyState() {
   setStatus(current.dirty ? "Unsaved changes" : isNew ? "Not saved yet" : "All changes saved");
   $("station").classList.toggle("dirty", current.dirty);
   $("cancel").textContent = isNew ? "Cancel" : "Discard changes";
-  $("cancel").disabled = !isNew && !current.dirty;
+  $("cancel").disabled = $("save").disabled = !isNew && !current.dirty;
 }
 
 function nameCount() {
@@ -469,7 +479,8 @@ async function paintCover() {
   w.globalCompositeOperation = "source-over";
   $("logo-remove").hidden = !current.logoUrl;
   $("cover-hint-text").textContent = current.logoUrl ? "Change picture" : "Choose picture";
-  $("logo-choose").textContent = current.logoUrl ? "Change picture…" : "Choose picture…";
+  $("logo-choose").title = current.logoUrl ? "Change picture" : "Choose picture";
+  $("logo-choose-text").textContent = current.logoUrl ? "Change picture…" : "Choose picture…";
 }
 
 function heroMeta() {
@@ -478,49 +489,111 @@ function heroMeta() {
   $("hero-meta").textContent = n ? `${songs(n)} · ${minutes(total)}` : "No songs yet";
 }
 
+/** Moves a song to another place in the list; `focus` picks what to focus in its row. */
+function moveSong(from, to, focus) {
+  if (busy || from === to || to < 0 || to >= current.tracks.length) return;
+  current.tracks.splice(to, 0, ...current.tracks.splice(from, 1));
+  changed();
+  renderSongs();
+  const row = $("songs").children[to];
+  if (focus) (row.querySelector(`${focus}:not(:disabled)`) || row.querySelector("button:not(:disabled)")).focus();
+}
+
+function removeSong(i) {
+  const station = current;
+  const [t] = station.tracks.splice(i, 1);
+  changed();
+  renderSongs();
+  const list = $("songs");
+  (list.children[Math.min(i, list.children.length - 1)]?.querySelector(".rm") || $("add-songs")).focus();
+  toast(`Removed ${t.title.trim() || "the song"}.`, false, () => {
+    if (current !== station || busy) return;
+    station.tracks.splice(Math.min(i, station.tracks.length), 0, t);
+    changed();
+    renderSongs();
+    list.children[i]?.querySelector(".rm").focus();
+  });
+}
+
+/** The song being dragged by its number, or -1. */
+let dragSong = -1;
+
+/** Where a dragged song would land: the row under the pointer, and which side of it. */
+function dropSpot(e) {
+  const row = e.target.closest?.(".song");
+  if (!row) return null;
+  const box = row.getBoundingClientRect();
+  return { row, after: e.clientY > box.top + box.height / 2 };
+}
+
+function clearDropMarks() {
+  for (const r of $("songs").children) r.classList.remove("drop-before", "drop-after");
+}
+
+$("songs").addEventListener("dragover", (e) => {
+  if (dragSong < 0) return;
+  clearDropMarks();
+  const spot = dropSpot(e);
+  if (spot) spot.row.classList.add(spot.after ? "drop-after" : "drop-before");
+});
+$("songs").addEventListener("drop", (e) => {
+  const spot = dropSpot(e);
+  if (dragSong < 0 || !spot) return;
+  const from = dragSong;
+  const at = [...$("songs").children].indexOf(spot.row) + (spot.after ? 1 : 0);
+  dragSong = -1;
+  clearDropMarks();
+  moveSong(from, at > from ? at - 1 : at);
+});
+
 function renderSongs() {
   const list = $("songs");
   list.replaceChildren();
   current.tracks.forEach((t, i) => {
     const li = document.createElement("li");
-    li.className = "song" + (t.src === "new" ? " new" : "");
-    li.innerHTML = `<span class="n">${i + 1}</span>
+    li.className = "song" + (t.src === "new" ? " new" : "") + (t.problem ? " bad" : "");
+    li.innerHTML = `<span class="n" draggable="true" title="Drag to move"><span class="num">${i + 1}</span>${GRIP}</span>
       <input class="t" aria-label="Title of song ${i + 1}" placeholder="Title">
       <input class="a" aria-label="Artist of song ${i + 1}" placeholder="Artist">
       <span class="len">${clock(t.seconds)}</span>
       <div class="tools">
-        <button class="btn icon up" type="button" aria-label="Move song ${i + 1} up">${ICON.up}</button>
-        <button class="btn icon down" type="button" aria-label="Move song ${i + 1} down">${ICON.down}</button>
-        <button class="btn icon rm" type="button" aria-label="Remove song ${i + 1}">${ICON.remove}</button>
+        <button class="btn icon up" type="button" aria-label="Move song ${i + 1} up" title="Move up (Alt+Up)">${ICON.up}</button>
+        <button class="btn icon down" type="button" aria-label="Move song ${i + 1} down" title="Move down (Alt+Down)">${ICON.down}</button>
+        <button class="btn icon rm" type="button" aria-label="Remove song ${i + 1}" title="Remove">${ICON.remove}</button>
       </div>`;
     const title = li.querySelector(".t"), artist = li.querySelector(".a");
     title.value = t.title;
     artist.value = t.artist;
     title.oninput = () => ((t.title = title.value), changed());
     artist.oninput = () => ((t.artist = artist.value), changed());
-    const move = (d) => {
-      const j = i + d;
-      if (j < 0 || j >= current.tracks.length) return;
-      [current.tracks[i], current.tracks[j]] = [current.tracks[j], current.tracks[i]];
-      changed();
-      renderSongs();
-      list.children[j]?.querySelector(d < 0 ? ".up" : ".down")?.focus();
+    if (t.problem) li.append(Object.assign(document.createElement("p"), { className: "song-err", textContent: `${/^\S*[\\/]/.test(t.problem) ? t.problem[0] : t.problem[0].toUpperCase()}${t.problem.slice(1)}.` }));
+    li.onkeydown = (e) => {
+      if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
+      e.preventDefault();
+      const at = [".t", ".a", ".up", ".down", ".rm"].find((c) => e.target.matches(c));
+      moveSong(i, i + (e.key === "ArrowUp" ? -1 : 1), at);
+    };
+    const grip = li.querySelector(".n");
+    grip.ondragstart = (e) => {
+      dragSong = i;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("application/x-slopcast-song", String(i));
+      e.dataTransfer.setDragImage(li, 20, 20);
+      li.classList.add("dragging");
+    };
+    grip.ondragend = () => {
+      dragSong = -1;
+      li.classList.remove("dragging");
+      clearDropMarks();
     };
     li.querySelector(".up").disabled = i === 0;
     li.querySelector(".down").disabled = i === current.tracks.length - 1;
-    li.querySelector(".up").onclick = () => move(-1);
-    li.querySelector(".down").onclick = () => move(1);
-    li.querySelector(".rm").onclick = () => {
-      current.tracks.splice(i, 1);
-      changed();
-      renderSongs();
-      (list.children[Math.min(i, list.children.length - 1)]?.querySelector(".rm") || $("add-songs")).focus();
-    };
+    li.querySelector(".up").onclick = () => moveSong(i, i - 1, ".up");
+    li.querySelector(".down").onclick = () => moveSong(i, i + 1, ".down");
+    li.querySelector(".rm").onclick = () => removeSong(i);
     list.append(li);
   });
-  const total = current.tracks.reduce((s, t) => s + (t.seconds || 0), 0);
   const n = current.tracks.length;
-  $("song-count").textContent = n ? `${n} · ${clock(total)}` : "";
   $("table-head").hidden = !n;
   const drop = $("drop");
   drop.classList.toggle("compact", n > 0);
@@ -584,7 +657,7 @@ async function discard() {
 // ----------------------------------------------------------------- save
 
 async function save() {
-  if (!current || busy) return;
+  if (!current || busy || (current.folder && !current.dirty)) return;
   const name = $("name").value.trim();
   let bad = false;
   if (!name) {
@@ -604,6 +677,10 @@ async function save() {
   busy = true;
   $("save").disabled = $("cancel").disabled = true;
   $("station").setAttribute("aria-busy", "true");
+  // What is typed while it saves would be lost when the saved station loads again.
+  const page = $("station").querySelector(".scroller");
+  page.inert = true;
+  let failed = null;
   let token = null;
   try {
     token = await invoke("begin_save", { name, folder: current.folder });
@@ -641,14 +718,15 @@ async function save() {
     await loadStation(folder);
     toast("Saved. The game picks it up the next time it starts.");
   } catch (e) {
-    if (token !== null) await invoke("cancel_save", { token });
-    setStatus(`Not saved: ${e}`, true);
+    failed = String(e);
+    if (token !== null) await invoke("cancel_save", { token }).catch(() => {});
   } finally {
     busy = false;
-    $("save").disabled = false;
+    page.inert = false;
     $("save").textContent = "Save station";
     $("station").removeAttribute("aria-busy");
     if (current) dirtyState();
+    if (failed !== null) setStatus(`Not saved: ${failed}`, true);
   }
 }
 
@@ -737,13 +815,21 @@ function setStatus(text, bad = false) {
 }
 
 let toastTimer = 0;
-function toast(text, bad = false) {
+function hideToast() {
+  clearTimeout(toastTimer);
+  $("toast").hidden = $("toast-act").hidden = true;
+}
+
+/** A short message; with `undo`, it stays longer and offers to take the action back. */
+function toast(text, bad = false, undo = null) {
   const t = $("toast");
-  t.textContent = text;
+  $("toast-text").textContent = text;
+  $("toast-act").hidden = !undo;
+  $("toast-act").onclick = () => (hideToast(), undo?.());
   t.classList.toggle("bad", bad);
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), bad ? 7000 : 4000);
+  toastTimer = setTimeout(hideToast, bad || undo ? 7000 : 4000);
 }
 
 function ask(text, yes) {
@@ -772,7 +858,6 @@ function ask(text, yes) {
 // ---------------------------------------------------------------- wiring
 
 $("new").onclick = () => newStation();
-$("lib-new").onclick = () => newStation();
 $("nav-library").onclick = $("back").onclick = () => leave(() => show("library"));
 $("nav-settings").onclick = () => leave(() => show("settings"));
 $("change-mods").onclick = chooseMods;
@@ -805,6 +890,8 @@ $("enabled").onchange = (e) => setEnabled(e.target.checked);
 
 document.addEventListener("keydown", (e) => {
   if (!$("modal").hidden) return;
+  // In a text field, Escape leaves the field; pressed again it leaves the page.
+  if (e.key === "Escape" && e.target.matches?.(".name, .song input")) return e.target.blur();
   if (e.key === "Escape" && view === "station") return leave(() => show("library"));
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && view === "station") {
     e.preventDefault();

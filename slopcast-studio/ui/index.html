@@ -46,7 +46,7 @@
       <span class="dot" aria-hidden="true"></span>
       <span id="update-text" class="update-text"></span>
       <button id="update-later" class="btn ghost small" type="button">Later</button>
-      <button id="update-go" class="btn primary small" type="button">Update and restart</button>
+      <button id="update-go" class="btn ghost small" type="button">Update and restart</button>
     </div>
 
     <!-- Library -->
@@ -56,10 +56,6 @@
           <h1>Stations</h1>
           <p id="lib-sub" class="sub"></p>
         </div>
-        <button id="lib-new" class="btn ghost" type="button">
-          <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
-          New station
-        </button>
       </header>
       <section id="lib-mod" class="mod-prompt" hidden>
         <p id="lib-mod-text"></p>
@@ -112,7 +108,10 @@
                     <span class="knob" aria-hidden="true"></span>
                     <span id="enabled-text">On in the game</span>
                   </label>
-                  <button id="logo-choose" class="btn glass" type="button">Choose picture…</button>
+                  <button id="logo-choose" class="btn glass" type="button" title="Choose picture" aria-labelledby="logo-choose-text">
+                    <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 14.5l4-4 3 3 3-3.5 4 4.5"/><rect x="2.5" y="3.5" width="15" height="13" rx="1.5"/></svg>
+                    <span id="logo-choose-text">Choose picture…</span>
+                  </button>
                   <button id="logo-remove" class="btn glass square" type="button" aria-label="Remove picture" title="Remove picture" hidden>
                     <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M5.5 6l.8 10.5h7.4L14.5 6"/></svg>
                   </button>
@@ -129,7 +128,6 @@
           <section class="songs" aria-labelledby="songs-title">
             <div class="songs-head">
               <h2 id="songs-title">Songs</h2>
-              <span id="song-count" class="meta"></span>
               <label class="btn ghost" id="add-label">
                 <svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
                 Add songs
@@ -172,7 +170,7 @@
       <header class="lib-head">
         <div>
           <h1>Settings</h1>
-          <p class="sub">Where Studio finds and saves your stations.</p>
+          <p class="sub">Your mods folder, and Studio itself.</p>
         </div>
       </header>
       <section class="setting">
@@ -180,6 +178,7 @@
           <h2>Mods folder</h2>
           <p id="mods-path" class="path">Not set</p>
           <p id="mods-source" class="hint"></p>
+          <p class="hint setting-more">Stations are written to <span class="code">slopcast\radio</span> inside it, one folder per station. Your original music files are never changed.</p>
         </div>
         <button id="change-mods" class="btn ghost" type="button">Change folder…</button>
       </section>
@@ -191,7 +190,6 @@
         </div>
         <button id="check-update" class="btn ghost" type="button">Check for updates</button>
       </section>
-      <p class="hint settings-note">Stations are written to <span class="code">slopcast\radio</span> inside it, one folder per station. Your original music files are never changed.</p>
     </main>
 
     <!-- The mod -->
@@ -228,7 +226,10 @@
     </div>
   </div>
 
-  <div id="toast" class="toast" role="status" hidden></div>
+  <div id="toast" class="toast" role="status" hidden>
+    <span id="toast-text"></span>
+    <button id="toast-act" class="btn ghost small" type="button" hidden>Undo</button>
+  </div>
 
   <div id="modal" class="confirm-wrap" hidden>
     <div class="confirm" role="alertdialog" aria-modal="true" aria-labelledby="modal-text">

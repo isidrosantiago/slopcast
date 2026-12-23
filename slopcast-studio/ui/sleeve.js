@@ -163,7 +163,7 @@ function pulse(x, s, name) {
   x.fillStyle = bg;
   x.fillRect(0, 0, s, s);
   const lines = 22;
-  const left = 64 * k, right = 448 * k, top = 150 * k, bottom = 430 * k;
+  const left = 64 * k, right = 448 * k, top = 200 * k, bottom = 430 * k;
   const step = (bottom - top) / lines;
   const points = 64;
   // A few peaks shared by all lines give the stack its shape; each line adds its own noise.
@@ -180,6 +180,8 @@ function pulse(x, s, name) {
       peaks.forEach((pk, q) => (a += gain[q] * pk.height * Math.exp(-((t - pk.at - shift[q]) ** 2) / (2 * pk.width ** 2))));
       for (const wv of waves) a += wv.a * (1 + Math.sin(t * wv.f + wv.ph));
       a *= Math.exp(-((t - 0.5) ** 2) / 0.045);
+      // Tall peaks level off below the initials and stay on the cover.
+      a = 1.05 * Math.tanh(a / 1.05);
       ys.push(base - a * 80 * k);
     }
     // Each line hides the lines behind it.
