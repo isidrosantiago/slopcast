@@ -19,6 +19,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod report;
 mod store;
 
 use std::collections::HashMap;
@@ -259,6 +260,72 @@ fn remove_mod(app: State<'_, App>) -> Reply<Vec<String>> {
     slopcast_install::remove(&mods.dir)
 }
 
+/// The mod's log, if it has written one.
+#[tauri::command]
+fn mod_log(app: State<'_, App>) -> Option<store::Log> {
+    store::find_log(&store::find_mods(&app.settings)?.dir)
+}
+
+/// Opens the log in the program the player reads .log files with.
+#[tauri::command]
+fn open_log(app: State<'_, App>) -> Reply<()> {
+    let mods = store::find_mods(&app.settings).ok_or("No mods folder.")?;
+    let log = store::find_log(&mods.dir).ok_or("There is no log yet: start the game with the mod installed.")?;
+    open(log.path.as_os_str())
+}
+
+/// The report's text, for the player to read before it is saved.
+#[tauri::command(async)]
+fn make_report(app: State<'_, App>, said: report::Said) -> Reply<String> {
+    report_text(app, &said.checked()?)
+}
+
+/// Sends the report. An error is a sentence for the player.
+#[tauri::command]
+async fn send_report(app: State<'_, App>, said: report::Said) -> Reply<()> {
+    let said = said.checked()?;
+    let text = report_text(app, &said)?;
+    report::send(&said, &text).await
+}
+
+fn report_text(app: State<'_, App>, said: &report::Said) -> Reply<String> {
+    let status = mod_status(app.clone());
+    let state = match status.state {
+        "installed" => format!("{}, installed by this Studio", status.version),
+        "outdated" => format!("installed by Studio, but not the one in this Studio ({})", status.version),
+        "other" => format!("put there by hand ({})", status.files.join(", ")),
+        _ => "not installed".into(),
+    };
+    Ok(report::make(said, store::find_mods(&app.settings).as_ref(), &state))
+}
+
+/// Saves the report in the Downloads folder and shows it there. Returns its
+/// path.
+#[tauri::command(async)]
+fn save_report(handle: AppHandle, app: State<'_, App>, said: report::Said) -> Reply<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    let name = format!("slopcast-report-{}.txt", said.code);
+    let text = make_report(app, said)?;
+    let path = handle.path().download_dir().map_err(|e| format!("Studio could not find your Downloads folder: {e}"))?.join(name);
+    std::fs::write(&path, text).map_err(|e| format!("The report could not be saved in {}: {e}", path.display()))?;
+    // Explorer reads its own command line: the quotes go inside the argument.
+    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+    Ok(path)
+}
+
+/// Slopcast's page on GitHub, the only page Studio opens.
+const REPO: &str = "https://github.com/isidrosantiago/slopcast";
+
+#[tauri::command]
+fn open_repo() -> Reply<()> {
+    open(REPO.as_ref())
+}
+
+/// Opens a file or page as a double click would.
+fn open(what: &std::ffi::OsStr) -> Reply<()> {
+    std::process::Command::new("explorer.exe").arg(what).spawn().map(drop).map_err(|e| format!("Windows could not open it: {e}"))
+}
+
 // ------------------------------------------------------------- updates
 
 #[derive(Serialize)]
@@ -388,6 +455,12 @@ fn main() {
             check_game,
             install_mod,
             remove_mod,
+            mod_log,
+            open_log,
+            open_repo,
+            make_report,
+            send_report,
+            save_report,
             check_update,
             install_update
         ])
