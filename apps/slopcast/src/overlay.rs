@@ -1,7 +1,7 @@
-//! The mod's panels (the radio's station list and the research probe's
-//! readout), drawn by the DLL in a window of its own over the game's (a
-//! layered, topmost, click-through window; GDI text). A mods-folder DLL has
-//! no draw layer of the game's, and a window needs none.
+//! The mod's window over the game's (layered, topmost, click-through): the
+//! short messages for the player ([`crate::notice`]) and the research
+//! probe's panel, at its top left. A mods-folder DLL has no
+//! draw layer of the game's, and a window needs none.
 //!
 //! The panel is laid out in character columns. With
 //! `SLOPCAST_PANEL_DUMP=<folder>` every panel drawn is also written there as
@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use crate::notice::{Canvas, Notice, SHADOW};
+
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, ClientToScreen, CreateCompatibleDC,
@@ -19,12 +21,16 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible,
     GWLP_HWNDPARENT, MSG, PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW, SW_HIDE, SetWindowLongPtrW, SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage, ULW_ALPHA,
     UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    HWND_TOPMOST, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos, SystemParametersInfoW,
     WS_POPUP,
 };
+#[cfg(not(test))]
+use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[allow(dead_code)] // the whole palette, though the radio draws only some of it
@@ -65,7 +71,14 @@ pub struct Panel {
     pub rows: Vec<Row>,
 }
 
-static WANT: Mutex<Option<Panel>> = Mutex::new(None);
+/// What the window shows.
+#[derive(Clone)]
+enum Want {
+    Panel(Panel),
+    Notice(Notice),
+}
+
+static WANT: Mutex<Option<Want>> = Mutex::new(None);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
 static DUMP: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -77,7 +90,16 @@ pub fn dump_to(folder: std::path::PathBuf) {
 
 /// `panel` is shown from now on (the window thread draws it within 30 ms).
 pub fn show(panel: Panel) {
-    *WANT.lock().unwrap_or_else(|e| e.into_inner()) = Some(panel);
+    want(Want::Panel(panel));
+}
+
+/// `notice` is shown, and goes by itself when its time is over.
+pub fn notify(notice: Notice) {
+    want(Want::Notice(notice));
+}
+
+fn want(what: Want) {
+    *WANT.lock().unwrap_or_else(|e| e.into_inner()) = Some(what);
     GENERATION.fetch_add(1, Ordering::Release);
     start();
 }
@@ -288,7 +310,101 @@ fn dump_bmp(folder: &str, n: u64, w: i32, h: i32, px: &[u32]) {
     let _ = std::fs::write(std::path::Path::new(folder).join(format!("panel-{n:04}.bmp")), out);
 }
 
+/// The game's window, if the player is in it and not in another one.
+pub fn in_front() -> Option<HWND> {
+    #[cfg(test)]
+    return Some(tests::FRONT.load(Ordering::Relaxed) as HWND).filter(|w| !w.is_null());
+    #[cfg(not(test))]
+    {
+        let mut pid = 0;
+        // SAFETY: plain calls; no window leaves 0.
+        unsafe {
+            let window = GetForegroundWindow();
+            GetWindowThreadProcessId(window, &mut pid);
+            (pid == GetCurrentProcessId()).then_some(window)
+        }
+    }
+}
+
+/// A window's client area on the screen; none while it is minimized.
+fn client_area(window: HWND) -> Option<RECT> {
+    let mut r: RECT = unsafe { std::mem::zeroed() };
+    let mut p = POINT { x: 0, y: 0 };
+    // SAFETY: plain window queries.
+    let ok = unsafe { GetClientRect(window, &mut r) != 0 && ClientToScreen(window, &mut p) != 0 };
+    (ok && r.right > 0 && r.bottom > 0).then_some(RECT { left: p.x, top: p.y, right: p.x + r.right, bottom: p.y + r.bottom })
+}
+
+/// Shows our window above every other, without the focus. Asked for again
+/// and again: the game puts itself on top when the player comes back to it.
+fn raise(hwnd: HWND) {
+    // SAFETY: our own window.
+    unsafe { SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+}
+
+/// How often a message on screen is put back on top.
+const RAISE_EVERY: Duration = Duration::from_millis(200);
+
+/// A message on screen.
+struct Shown {
+    generation: u64,
+    /// How long the player has had it in view, in seconds: it waits while
+    /// they are in another window.
+    seen: f32,
+    last: std::time::Instant,
+    raised: Option<std::time::Instant>,
+    motion: bool,
+    notice: Notice,
+    canvas: Canvas,
+    /// The waves painted last.
+    waves: Option<[f32; 3]>,
+}
+
+/// From a message to the top and left edges of a game window 1080 high.
+const MARGIN: f32 = 24.0;
+
+impl Shown {
+    /// Lays the message out for the game's window; none if there is none.
+    fn new(notice: Notice, generation: u64, game: RECT) -> Option<Shown> {
+        let scale = ((game.bottom - game.top) as f32 / 1080.0).clamp(0.7, 4.0);
+        let canvas = Canvas::new(&notice, scale)?;
+        let mut motion = 1i32;
+        // SAFETY: fills `motion`: off if the player turned animations off.
+        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut motion).cast(), 0) };
+        Some(Shown { generation, seen: 0.0, last: std::time::Instant::now(), raised: None, motion: motion != 0, notice, canvas, waves: None })
+    }
+
+    /// Puts it on screen as it is now; false when its time is over.
+    fn update(&mut self, hwnd: HWND, game: RECT) -> bool {
+        self.seen += self.last.elapsed().as_secs_f32();
+        self.last = std::time::Instant::now();
+        let t = self.seen;
+        if t >= self.notice.seconds() {
+            return false;
+        }
+        let (waves, alpha) = self.notice.at(t, self.motion);
+        if self.waves != Some(waves) {
+            self.canvas.paint(waves);
+            self.waves = Some(waves);
+        }
+        let scale = ((game.bottom - game.top) as f32 / 1080.0).clamp(0.7, 4.0);
+        let inset = ((MARGIN - SHADOW) * scale) as i32;
+        let c = &self.canvas;
+        present(hwnd, game.left + inset, game.top + inset, c.width, c.height, &c.pixels, alpha);
+        // After its picture, so an old one is never seen.
+        if self.raised.is_none_or(|r| r.elapsed() >= RAISE_EVERY) {
+            raise(hwnd);
+            self.raised = Some(std::time::Instant::now());
+        }
+        true
+    }
+}
+
 fn window_thread() {
+    // Real pixels on this thread: else Windows stretches what is drawn, and
+    // blurs it, where the display is scaled.
+    // SAFETY: a plain call for this thread, before it makes its window.
+    unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let class = wide("slopcast-panel");
     // SAFETY: a window class and window of our own, used on this thread only.
     let hwnd = unsafe {
@@ -318,6 +434,7 @@ fn window_thread() {
     let (mut drawn, mut shown, mut dumped) = (u64::MAX, false, 0u64);
     let mut last: Option<(i32, i32, Vec<u32>)> = None;
     let mut ticks = 0u32;
+    let mut message: Option<Shown> = None;
     loop {
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         // SAFETY: our thread's message queue.
@@ -329,11 +446,50 @@ fn window_thread() {
         }
         let generation = GENERATION.load(Ordering::Acquire);
         ticks = ticks.wrapping_add(1);
+        let notice = match &*WANT.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(Want::Notice(n)) => Some(n.clone()),
+            _ => None,
+        };
+        if let Some(n) = notice {
+            last = None;
+            if let Some((window, game)) = in_front().and_then(|w| Some((w, client_area(w)?))) {
+                GAME.store(window as usize, Ordering::Relaxed);
+                if message.as_ref().is_none_or(|m| m.generation != generation) {
+                    tracing::info!("overlay: {:?}: Slopcast {}", n.kind, n.state);
+                    message = Shown::new(n, generation, game);
+                }
+                let stays = message.as_mut().is_some_and(|m| m.update(hwnd, game));
+                shown |= stays;
+                if !stays {
+                    // Over: unless another came meanwhile.
+                    let mut want = WANT.lock().unwrap_or_else(|e| e.into_inner());
+                    if GENERATION.load(Ordering::Acquire) == generation {
+                        *want = None;
+                        GENERATION.fetch_add(1, Ordering::Release);
+                    }
+                }
+            } else {
+                // The player is in another window: out of the way until they
+                // are back.
+                if let Some(m) = &mut message {
+                    m.last = std::time::Instant::now();
+                    m.raised = None;
+                }
+                if shown {
+                    // SAFETY: our window.
+                    unsafe { ShowWindow(hwnd, SW_HIDE) };
+                    shown = false;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(15));
+            continue;
+        }
+        message = None;
         // Redraw on a change, and follow the game's window every half second.
         if generation != drawn || (shown && ticks % 16 == 0) {
             let panel = WANT.lock().unwrap_or_else(|e| e.into_inner()).clone();
             match panel {
-                None => {
+                None | Some(Want::Notice(_)) => {
                     if shown {
                         // SAFETY: our window.
                         unsafe { ShowWindow(hwnd, SW_HIDE) };
@@ -341,7 +497,7 @@ fn window_thread() {
                     }
                     last = None;
                 }
-                Some(p) => {
+                Some(Want::Panel(p)) => {
                     if generation != drawn || last.is_none() {
                         let r = render(&p);
                         if let Some(folder) = &dump {
@@ -352,7 +508,7 @@ fn window_thread() {
                         last = Some(r);
                     }
                     if let (Some((w, h, px)), Some(game)) = (&last, game_rect(hwnd)) {
-                        present(hwnd, game.left + 32, game.top + 32, *w, *h, px);
+                        present(hwnd, game.left + 32, game.top + 32, *w, *h, px, 255);
                         if !shown {
                             // SAFETY: our window.
                             unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
@@ -367,7 +523,7 @@ fn window_thread() {
     }
 }
 
-fn present(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, px: &[u32]) {
+fn present(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, px: &[u32], alpha: u8) {
     // SAFETY: GDI objects of our own, freed here; the window is ours.
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
@@ -390,12 +546,66 @@ fn present(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, px: &[u32]) {
             let at = POINT { x, y };
             let size = SIZE { cx: w, cy: h };
             let from = POINT { x: 0, y: 0 };
-            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: alpha, AlphaFormat: AC_SRC_ALPHA as u8 };
             UpdateLayeredWindow(hwnd, screen, &at, &size, dc, &from, 0, &blend, ULW_ALPHA);
             SelectObject(dc, old);
             DeleteObject(dib);
         }
         DeleteDC(dc);
         ReleaseDC(std::ptr::null_mut(), screen);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notice::Kind;
+
+    /// The window the player is in, for [`in_front`].
+    pub static FRONT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// Over a window of our own in the game's place: the message waits for
+    /// the player, shows without the focus, steps aside while they are in
+    /// another window, comes back above the game, and goes by itself.
+    #[test]
+    #[ignore = "opens a window on the screen"]
+    fn a_message_shows_over_the_game_and_goes() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GW_HWNDPREV, GetForegroundWindow, GetWindow, WS_VISIBLE};
+        let (class, panel) = (wide("STATIC"), wide("slopcast-panel"));
+        // SAFETY: plain calls on windows of our own.
+        unsafe {
+            let game = CreateWindowExW(WS_EX_NOACTIVATE, class.as_ptr(), class.as_ptr(), WS_POPUP | WS_VISIBLE, 100, 100, 1280, 720, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            assert!(!game.is_null());
+            let notice = Notice { kind: Kind::On, state: "On".into(), notes: vec!["3 stations in the car's radio menu".into()] };
+            let time = notice.seconds();
+            notify(notice);
+            std::thread::sleep(Duration::from_millis(500));
+            let ours = FindWindowW(panel.as_ptr(), std::ptr::null());
+            let visible = || IsWindowVisible(ours) != 0;
+            assert!(!ours.is_null() && !visible(), "nobody in the game yet");
+            FRONT.store(game as usize, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(1000));
+            assert!(visible());
+            assert_ne!(GetForegroundWindow(), ours);
+            // Away for longer than the message lasts.
+            FRONT.store(0, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!visible());
+            std::thread::sleep(Duration::from_secs_f32(time));
+            // Back, with the game on top of everything as it does.
+            SetWindowPos(game, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            FRONT.store(game as usize, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(100));
+            SetWindowPos(game, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(visible());
+            let mut above = GetWindow(game, GW_HWNDPREV);
+            while !above.is_null() && above != ours {
+                above = GetWindow(above, GW_HWNDPREV);
+            }
+            assert_eq!(above, ours, "above the game again");
+            std::thread::sleep(Duration::from_secs_f32(time));
+            assert_eq!(IsWindowVisible(ours), 0);
+        }
     }
 }

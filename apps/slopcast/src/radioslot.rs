@@ -143,6 +143,11 @@ pub fn request() {
     REQUEST.store(true, Ordering::Release);
 }
 
+/// How many of our stations are shown.
+pub fn shown() -> usize {
+    APPLIED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |a| a.records.len())
+}
+
 /// The last switch's line, once.
 pub fn take_result() -> Option<String> {
     RESULT.lock().unwrap_or_else(|e| e.into_inner()).take()

@@ -19,7 +19,7 @@
 //! begun this starts the logo hook (radiologohook.rs), the player
 //! (radioplay.rs) and the menu text (radiotext.rs); the stations are shown in the menu on the mod's script
 //! tick (radioslot.rs, by itself with `SLOPCAST_SLOT_AUTO=1`), and F11
-//! shows or hides them all by hand; a panel over the game says which.
+//! shows or hides them all by hand; a message over the game says which.
 //!
 //! Nothing here hooks every native call: that is the probe's
 //! (`SLOPCAST_PROBE=1`, radioprobe.rs), kept for research only.
@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use crate::addr::Addr;
 
-use crate::overlay::{self, Band, Panel, Row, Span, Tone};
+use crate::notice::{Kind, Notice};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F11, VK_SHIFT};
 
 /// The hidden station objects packs without their own are given.
@@ -272,42 +272,10 @@ fn read_stations(radio: &Path) -> Vec<Station> {
     out
 }
 
-/// The characters of a panel's line.
-const LINE: usize = 52;
-
-/// `text` in lines of at most `width` characters, broken at spaces, or
-/// inside a word longer than a line (a path).
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    for word in text.split_whitespace() {
-        let mut word: Vec<char> = word.chars().collect();
-        let used = lines.last().map_or(0, |l| l.chars().count());
-        if used > 0 && used + 1 + word.len() > width {
-            lines.push(String::new());
-        } else if used > 0 {
-            lines.last_mut().unwrap().push(' ');
-        }
-        while word.len() > width {
-            lines.last_mut().unwrap().extend(word.drain(..width));
-            lines.push(String::new());
-        }
-        lines.last_mut().unwrap().extend(word);
-    }
-    lines
-}
-
-fn show(head: &str, notes: &[String]) {
-    let span = |text: &str, tone: Tone| Span { column: 1, text: text.to_owned(), tone };
-    let mut rows = vec![Row { band: Band::Title, spans: vec![span(head, Tone::Heading)] }];
-    rows.extend(notes.iter().flat_map(|n| wrap(n, LINE)).map(|l| Row { band: Band::Plain, spans: vec![span(&l, Tone::Text)] }));
-    overlay::show(Panel { columns: LINE as u16 + 2, rows });
-}
-
 /// F11 asks for the stations to be shown or hidden; each switch, F11's or
-/// auto's, is shown on a panel for a few seconds.
+/// auto's, is told in a message for a few seconds.
 fn keys() {
     let mut was_down = false;
-    let mut hide_at: Option<Instant> = None;
     let mut reported = Instant::now();
     loop {
         // The menu text's counters, for research (with the probe on).
@@ -330,31 +298,26 @@ fn keys() {
         std::thread::sleep(Duration::from_millis(50));
         // SAFETY: plain key state queries.
         let (down, shift) = unsafe { (GetAsyncKeyState(i32::from(VK_F11)) as u16 & 0x8000 != 0, GetAsyncKeyState(i32::from(VK_SHIFT)) as u16 & 0x8000 != 0) };
-        // Shift+F11 is the probe's mark key, when the probe is on.
-        if down && !was_down && !(shift && crate::radioprobe::wanted()) {
+        // Only in the game: F11 in a browser is not for us. Shift+F11 is
+        // the probe's mark key, when the probe is on.
+        if down && !was_down && crate::overlay::in_front().is_some() && !(shift && crate::radioprobe::wanted()) {
             crate::radioslot::request();
         }
         was_down = down;
         // Logged by radioslot already.
         if let Some(line) = crate::radioslot::take_result() {
-            let (head, notes, seconds) = panel_text(&line, crate::front::log_path());
-            show(head, &notes);
-            hide_at = Some(Instant::now() + Duration::from_secs(seconds));
-        }
-        if hide_at.is_some_and(|t| Instant::now() >= t) {
-            hide_at = None;
-            overlay::hide();
+            crate::overlay::notify(message(&line, crate::radioslot::shown(), crate::front::log_path()));
         }
     }
 }
 
-/// The panel's heading and notes for a switch's line, and the seconds it
-/// stays. A failure says why and where the log is.
-fn panel_text(line: &str, log: Option<&Path>) -> (&'static str, Vec<String>, u64) {
+/// The message for a switch's line. A failure says why and where the log is.
+fn message(line: &str, stations: usize, log: Option<&Path>) -> Notice {
     if line.contains(": on:") {
-        ("Radio stations: ON", vec!["Open the station menu to find them.".into()], 4)
+        let what = if stations == 1 { "1 station".into() } else { format!("{stations} stations") };
+        Notice { kind: Kind::On, state: "On".into(), notes: vec![format!("{what} in the car's radio menu")] }
     } else if line.contains(": off:") {
-        ("Radio stations: OFF", vec!["F11 shows them again.".into()], 4)
+        Notice { kind: Kind::Off, state: "Off".into(), notes: vec!["F11 brings your stations back".into()] }
     } else {
         let why = line.split_once(crate::radioslot::NOT_ON).map_or(line, |(_, w)| w).trim_end_matches(" (auto)");
         // Many stations left out make a long reason: the log has all of it.
@@ -362,9 +325,16 @@ fn panel_text(line: &str, log: Option<&Path>) -> (&'static str, Vec<String>, u64
         if short.len() < why.len() {
             short.push('…');
         }
+        if let Some(first) = short.chars().next() {
+            short.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
+        }
         let mut notes = vec![short];
-        notes.extend(log.map(|p| format!("Log: {}", p.display())));
-        ("Radio stations: not shown", notes, 15)
+        // Its last two folders say where it is, and fit on a line.
+        notes.extend(log.map(|p| {
+            let parts: Vec<_> = p.components().rev().take(3).map(|c| c.as_os_str().to_string_lossy()).collect();
+            format!("The log is in {}", parts.into_iter().rev().collect::<Vec<_>>().join("\\"))
+        }));
+        Notice { kind: Kind::Failed, state: "Can't show your stations".into(), notes }
     }
 }
 
@@ -373,21 +343,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_panel_follows_the_line() {
-        assert_eq!(panel_text("radio slot: on: 3 stations shown", None).0, "Radio stations: ON");
-        assert_eq!(panel_text("radio slot: off: put back", None).0, "Radio stations: OFF");
-        let (head, notes, _) = panel_text("radio slot: not switched on: no owner (auto)", Some(Path::new("C:/mods/slopcast.log")));
-        assert_eq!(head, "Radio stations: not shown");
-        assert_eq!(notes, ["no owner", "Log: C:/mods/slopcast.log"]);
-        // A pack left out does not make a success a failure, or the reverse.
-        assert_eq!(panel_text("radio slot: not switched on: none could be shown: x is not hidden", None).0, "Radio stations: not shown");
-    }
-
-    #[test]
-    fn panel_lines_wrap_at_words_and_inside_long_ones() {
-        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
-        assert_eq!(wrap("Log: abcdefghij", 5), ["Log:", "abcde", "fghij"]);
-        assert_eq!(wrap("abcdefg h", 5), ["abcde", "fg h"]);
+    fn the_message_follows_the_line() {
+        let on = message("radio slot: on: 3 station(s) shown (a b c)", 3, None);
+        assert_eq!((on.kind, on.notes[0].as_str()), (Kind::On, "3 stations in the car's radio menu"));
+        assert_eq!(message("radio slot: on: 1 station(s) shown", 1, None).notes, ["1 station in the car's radio menu"]);
+        assert_eq!(message("radio slot: off: put back", 0, None).kind, Kind::Off);
+        let failed = message("radio slot: not switched on: no owner (auto)", 0, Some(Path::new("C:/VODKA/mods/slopcast/slopcast.log")));
+        assert_eq!(failed.kind, Kind::Failed);
+        assert_eq!(failed.notes, ["No owner", r"The log is in mods\slopcast\slopcast.log"]);
+        // A reason that says "on" or "off" is still a failure.
+        assert_eq!(message("radio slot: not switched on: none could be shown: x is not hidden", 0, None).kind, Kind::Failed);
     }
 
     #[test]
