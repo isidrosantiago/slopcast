@@ -104,7 +104,7 @@ What each line does:
 | Left held + **Q** / **Tab** | Next / previous station. The station changes on the press, not on release. |
 | Left held + **Shift** | Radio off / on |
 | **F** | Enter / exit car |
-| **F11** | (mod) Switches our station on/off when `SLOPCAST_SLOT` is set; a panel says which. Otherwise (probe on) it starts the probe's automatic run. |
+| **F11** | (mod) Hides our stations or shows them again; a message says which. Only while the game's window is in front. With the probe on and no station to play, it starts the probe's automatic run. |
 | **Shift+F11** | (mod) Writes a manual MARK line into `radio-probe.log` |
 | F5–F10 | **Reserved by VODKA**. F9 is the performance HUD and F10 the settings. Don't use them for the mod. |
 
@@ -352,7 +352,7 @@ All are in `apps/slopcast/src/` and declared in `lib.rs`. The station's parts st
 
 | Module | Role | Status |
 |---|---|---|
-| **`radio.rs`** | **The station's start.** Checks every radio address resolved, waits for the world, installs the logo hook and the player, and watches F11 (slot on/off, with a 4 s panel for every switch, F11's or auto's). | **Working** (run 17) |
+| **`radio.rs`** | **The station's start.** Checks every radio address resolved, waits for the world, installs the logo hook and the player, and watches F11 (slot on/off, with a message for every switch, F11's or auto's: `notice.rs`). | **Working** (run 17) |
 | `radioprobe.rs` | Detours the title's LOCK (`title+0x4b40`, taken by every native handler for COMMAND_LOCK `title+0xaad44e0`) to count native calls per handler. Names handlers by id via the modsig scan. F11 runs: automatic key-press runs (hold Left + Q/Tab/Shift), or toggles the slot. Writes `radio-probe.log` / `.counts`. Starts the research modules. | Research tool, optional. Heavy: it hooks every native call. |
 | `radioargs.rs` | Detours chosen natives by id (`SLOPCAST_ARGS_IDS` or a built-in list). Logs args, results, pointed-at bytes and text to `radio-args.log`. Dedupes calls by fingerprint, including what the pointer arguments point to. Writes MARK lines. | Research tool |
 | `radiotable.rs` | Memory search for the station ids. Finds the station list (count + sorted (id, ref) pairs) and the menu table, and follows refs and pointers. Writes `radio-table.log`. Also shares the memory helpers (`regions`, `read_into`, `read_u32`, `place`, `image_size`, `CHUNK`). | Research tool |
@@ -372,6 +372,26 @@ All are in `apps/slopcast/src/` and declared in `lib.rs`. The station's parts st
 - **Opening a song:** a header read and one quarter second, about 1-2 ms; the next song is opened on its own thread before the current one ends. (Reading and measuring a whole WAV took about 490 ms, which cut the audio for up to 4 s.)
 - **Loudness:** Slopcast Studio measures each song (`radiopack::loudness`, ITU-R BS.1770) when a station is saved and writes `lufs`; for an older pack without it the mod measures the song itself, once, on a background thread.
 
+### Beside other mods (ViceHook, VISE)
+
+Other mods hook the same title functions, and either may get there first. `detour.rs` handles both orders:
+
+- **We are first:** the other mod's hook goes over ours and calls it.
+- **They are first:** the function starts with their jump (`E9 rel32`, or `FF 25 00000000` and an address; `jump_target`). We put our jump in its place and call theirs as the original. If the bytes change while we look, we look again (up to 5 times).
+
+A check of a function's first bytes must use `detour::starts_as`, which takes such a jump as well. Comparing the bytes alone is what broke 1.2.0:
+
+| Beside | They hook | What 1.2.0 did | In its log |
+|---|---|---|---|
+| ViceHook up to 0.30.0, when it is first | PLAYER_PED_ID `t+0x4504480`, first bytes | The whole mod stayed off: no stations | `slopcast: off: PLAYER_PED_ID … not detoured` |
+| VISE 0.9.8, always first | `image_from_key` `t+0x4037a10` | Stations without pictures | `image_from_key … does not start as expected; off` |
+
+ViceHook 0.31.0 takes its tick from a call inside PLAYER_PED_ID and leaves the first bytes alone.
+
+Other mods can also change the station list: ViceHook's `radioStationAdd` gives the owner an array with spare capacity (64) and copies the entries it finds. So `radioslot.rs` takes a capacity above the count, and keeps a station whose entry is there already (`place`).
+
+**To test the order:** on a fast PC we hook about 3 s before ViceHook, so its conflict does not show. Build a copy that sleeps 10 s before `hook::install` in `front.rs`. VISE needs no delay: it hooks `image_from_key` at start, and we do when the world begins.
+
 The rest of the mod:
 
 - `lib.rs` declares the modules and holds `DllMain`.
@@ -379,7 +399,9 @@ The rest of the mod:
 - `hook.rs` detours PLAYER_PED_ID: every call of it runs `addr::tick` and `dll_tick` on a script thread. It also has `call()`, which calls a native handler from there.
 - `addr.rs` resolves every `Addr` key through `crates/modsig` at start. The `base` group (the hook and the world watch) and the `radio` group must be complete or the mod stays off; the `probe` group (LOCK, COMMAND_LOCK) serves only the research probe.
 - `world.rs` decides when the world began (the player is placed and the game clock runs).
-- `overlay.rs` draws the mod's panels in a window of its own; `title.rs` finds the title; `detour.rs` installs detours with the other threads suspended; `xinput.rs` lets the DLL stand in for `xinput1_4.dll`.
+- `notice.rs` draws the message for the player (On, Off, or why the stations can't be shown): the logo, whose waves light up or go out, in Studio's colours, scaled to the game's window. On and Off are one size. The logo without its waves is `assets/notice-mark.rgba`.
+- `overlay.rs` puts it on screen, in a window of the mod's own at the game's top left. It is put back on top five times a second, because the game covers it when the player comes back from another window, and it waits while they are away. The probe's panel uses the same window.
+- `title.rs` finds the title; `detour.rs` installs detours with the other threads suspended (see [Beside other mods](#beside-other-mods-vicehook-vise)); `xinput.rs` lets the DLL stand in for `xinput1_4.dll`.
 - `crates/modsig/src/table.rs` holds the mod's 37 entries: `base`, `probe` and `radio`.
 
 ---
@@ -524,6 +546,10 @@ The title's file used for static analysis is VODKA's cached copy, `%APPDATA%\app
 | 31 | The 10 s silences | Traffic on our stations: the first decoder found was a passing car's. Following the player's car station fixed it (18 min with no takeover). Swapping the hidden object (`6dea7657` for `1f512c01`) changed nothing, so the object was not the cause. |
 | 32 | Feeding the incoming track in a game track change | Shared packets sped the song up (8 ms window) and then echoed. Packets lined up by each decoder's queue sounded in step (handover within 2-7 ms), but the volume went low, high, low through the crossfade. Reverted: the incoming track is muted again (a short dip). |
 | 33 | Stopping the game's track changes | Not possible: our audio rides the hidden track's decoder, which stops when its file ends. `SKIP_RADIO_FORWARD` (`t+0x4bf9810`) only adds 300 s to every station's skip time (station `+0x3a8`, used by `t+0x2196e0`). |
+| 34 | ViceHook 0.30.0 made to hook first (2026-12-23) | **1.2.0: no stations. With chaining: all work**, twice. |
+| 35 | ViceHook 0.31.0 | All work, with F11 and two save reloads. Each reload rebuilt the texture index, and our logo keys went back in within 3 s; the station array stayed ours. |
+| 36 | VISE 0.9.8 | **1.2.0: stations and sound, no pictures. With chaining: pictures too.** Song titles were fine in both. |
+| 37 | The new message | On, Off and switching windows work. The failure message was only seen in a drawing. |
 
 ---
 
@@ -555,6 +581,7 @@ The title's file used for static analysis is VODKA's cached copy, `%APPDATA%\app
 - **Media volume**: if the game saves settings (or crashes) while our station plays, Media may stay at 0. It is restored on station change and on DLL detach.
 - **Memory we allocate is never freed**: the grown array (a few hundred bytes per switch-on) and the texture (256 KB, once). The title might still read them, so freeing is unsafe.
 - **The research probe hooks every native call** (the LOCK detour). The station no longer needs it; keep `SLOPCAST_PROBE` out of the ini for normal play.
+- **Other mods that add stations** (ViceHook's `radioStationAdd`, ViceRadio): handled in the code and in a unit test, not tried in the game.
 - **Story unlocks**: if the game unlocks a station while our slot is on, it may rebuild the array itself. Auto mode detects a reset array and switches back on. Untested.
 - **Experiments that write game memory**: don't save during them.
 

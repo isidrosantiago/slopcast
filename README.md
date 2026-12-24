@@ -6,19 +6,32 @@ A radio mod: it adds your own stations to the game's in-car station menu. Songs 
 
 Slopcast is a DLL for the mods folder of VODKA, the PC runtime the game runs in. It finds every address it needs in your game exe by signature, so it doesn't depend on one exact build. **Slopcast Studio**, the app that comes with it, installs the mod and makes the stations from your own music.
 
+**Works together with ViceHook and VISE.** From 1.3.0 on, you can use Slopcast with either of them, whichever loads first.
+
 ## Install
 
 1. Download **`Slopcast-Studio-Setup-<version>.exe`** from [Releases](../../releases) and run it. No admin rights are needed. The setup isn't signed yet, so Windows may say "Windows protected your PC": choose **More info → Run anyway**.
 2. Open **Slopcast Studio** from the desktop or the Start menu. The first time, it opens on **Game mod**: it has found VODKA's mods folder and your game exe through the VODKA launcher, and checked that the mod can run on that exe. With the game closed, click **Install**.
 3. Make a station: a name, a picture, and some of your own songs (MP3, M4A, OGG, FLAC or WAV). Then start the game, get in a car, and hold **Left arrow** for the station menu.
 
-Studio installs into `%LOCALAPPDATA%\Slopcast Studio\`. Its **Game mod** page also updates the mod when a newer Studio brings a newer one, and **Remove** takes it out of the game and leaves your stations in place. If something doesn't work, **Report a problem** there sends the log to the author, or saves it as a file, and **Open log** shows it.
+A message at the top left of the game says when your stations are on. **F11** hides them and brings them back.
+
+Studio installs into `%LOCALAPPDATA%\Slopcast Studio\`. On its **Game mod** page, **Remove** takes the mod out of the game and leaves your stations in place.
+
+**After Studio updates,** close the game, open **Game mod** and choose **Update**. Updating Studio alone doesn't change the mod in your game.
 
 **Uninstalling** Studio from Windows' Apps settings asks whether to take the mod out of the game too (yes by default) and whether to delete your stations (no by default). Installing a newer setup over an older one asks neither and keeps both.
 
 A picture can be a PNG, JPG or WebP of any size: Studio crops it to a square and scales it to 256 x 256, the size the game draws. The game reads stations and pictures when it starts, so restart it after saving.
 
-If the stations don't show up in the game, the reason is in `mods\slopcast\slopcast.log`, in VODKA's folder (`%LOCALAPPDATA%\VODKA`). Versions up to 1.2.0 wrote it to `%APPDATA%\app.skuza.vodka\data\slopcast.log` instead. Attach it when you report a problem.
+### If something doesn't work
+
+If your stations can't be shown, the message in the game says why. On Studio's **Game mod** page:
+
+- **Report a problem** sends a report to the author, or saves it as a file.
+- **Open log** opens the mod's log, `mods\slopcast\slopcast.log` in VODKA's folder (`%LOCALAPPDATA%\VODKA`). Up to 1.2.0 it was `%APPDATA%\app.skuza.vodka\data\slopcast.log`.
+
+**What a report has in it:** what you write, your email if you give it, the log, the versions of Studio, the mod and VODKA, the names of your other mods, and your stations' names. It has no music and no pictures, and your Windows account's name is taken out of the paths. You can read all of it before you send it, and only the author sees it. To stop spam, the server keeps a scrambled code of your internet address for a day.
 
 ### Without Studio
 
