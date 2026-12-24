@@ -105,7 +105,8 @@ What each line does:
 | Left held + **Shift** | Radio off / on |
 | **F** | Enter / exit car |
 | **F11** | (mod) Hides our stations or shows them again; a message says which. Only while the game's window is in front. With the probe on and no station to play, it starts the probe's automatic run. |
-| **Shift+F11** | (mod) Writes a manual MARK line into `radio-probe.log` |
+| **Shift+F11** | (mod) Opens the window that picks the station list or the wheel (`radioview.rs`); from the menu's next opening. Not while the probe is on. |
+| **Shift+F11** | (mod, probe on) Writes a manual MARK line into `radio-probe.log` |
 | F5–F10 | **Reserved by VODKA**. F9 is the performance HUD and F10 the settings. Don't use them for the mod. |
 
 ---
@@ -458,6 +459,8 @@ tracks\01.wav    the audio, as the json lists it (the app converts MP3/OGG/FLAC/
 | `SLOPCAST_WATCH_AT` | `+0x840:4,+0x964:4,…` | radiowatch | Watch radio owner offsets (max 4) instead |
 | `SLOPCAST_LOGO` | `1` | radiologo | Obsolete logo search |
 | `SLOPCAST_SLOT` | `<hidden station>,<logo donor station>` | radio, radioslot | Turns the station on. F11 toggles the slot. |
+| `SLOPCAST_WHEEL` | `1`, `0` (default), `off` | radiowheel, radioview | `1`: the station menu is a wheel. Shift+F11 writes this line. `off`: the menu is not touched at all, so there is nothing to pick |
+| `SLOPCAST_WHEEL_MOUSE` | pixels (`90`) | radiomouse | How far the mouse goes from the wheel's middle to its edge: less is quicker, more is finer |
 | `SLOPCAST_SLOT_AUTO` | `1` (default), `0` | radioslot | Auto-on 15 s after load, kept on; `0`: only F11 |
 | `SLOPCAST_ENGINE_TONE` | `1` | radioengine | Write a test tone into our stations instead of their songs (diagnostics) |
 | `SLOPCAST_LEVEL` | `0` | radiolevel | Turns off the level stage (each song brought to about -12.5 LUFS, the game's stations' level, then a -1 dBFS lookahead limiter); on by default |

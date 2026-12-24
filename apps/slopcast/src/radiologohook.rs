@@ -469,7 +469,7 @@ fn make_texture(image: usize, donor: u64, rgba: &[u8]) -> Result<usize, NotMade>
     Ok(ours)
 }
 
-fn read<const N: usize>(at: usize) -> Option<[u8; N]> {
+pub(crate) fn read<const N: usize>(at: usize) -> Option<[u8; N]> {
     let mut b = [0u8; N];
     crate::radiotable::read_into(at, &mut b).then_some(b)
 }

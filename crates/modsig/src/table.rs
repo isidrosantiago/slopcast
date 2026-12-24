@@ -177,4 +177,49 @@ pub static ENTRIES: &[Entry] = &[
         Sig { scope: Scope::Code, pattern: "E8 ?? ?? ?? ?? 48 8B BC 24 ?? ?? ?? ?? E9 ?? ?? ?? ?? 8B 05 ?? ?? ?? ?? 48 39 44 24 ??", pick: Pick::Rel { disp: 1, end: 5 } },
         Sig { scope: Scope::Code, pattern: "48 89 D9 E8 ?? ?? ?? ?? 48 8B 57 08 0F B7 46 10", pick: Pick::Rel { disp: 4, end: 8 } },
     ]),
+    // The radio menu as a wheel (apps\slopcast radiowheel.rs): the parser's
+    // tree load, the stream it reads, the radial panel's step. Not core:
+    // a miss turns only SLOPCAST_WHEEL off.
+    func("UI_LOAD_TREE", 0x115900, "wheel", &[
+        Sig { scope: Scope::Code, pattern: "41 57 41 56 41 55 41 54 56 57 53 48 83 EC 30 48 89 D7 65 48 8B 14 25 58 00 00 00", pick: Pick::At(0) },
+        Sig { scope: Scope::Code, pattern: "4C 89 F1 4C 89 FA E8 ?? ?? ?? ?? 49 89 C7 48 85 C0", pick: Pick::Rel { disp: 7, end: 11 } },
+    ]),
+    func("STREAM_READ", 0x51d2260, "wheel", &[
+        Sig { scope: Scope::Code, pattern: "56 57 55 53 48 83 EC 28 44 8B 49 20", pick: Pick::At(0) },
+        Sig { scope: Scope::Code, pattern: "41 B8 04 00 00 00 4C 89 CF E8 ?? ?? ?? ?? 89 C1", pick: Pick::Rel { disp: 10, end: 14 } },
+    ]),
+    func("STREAM_SEEK", 0x115720, "wheel", &[
+        Sig { scope: Scope::Code, pattern: "56 57 48 83 EC 28 89 D0 48 63 F2 48 8B 51 18", pick: Pick::At(0) },
+        Sig { scope: Scope::Code, pattern: "E8 ?? ?? ?? ?? 83 3F 01 0F 94 C0 48 83 C4 38 5F", pick: Pick::Rel { disp: 1, end: 5 } },
+    ]),
+    func("RADIAL_NAVIGATE", 0x2a42b60, "wheel", &[
+        Sig { scope: Scope::Code, pattern: "56 57 53 48 83 EC 60 C5 F8 29 74 24 ?? 48 89 CF 41 8B 40 0C", pick: Pick::At(0) },
+    ]),
+    // The converter that makes a panel's children from a list: its first run,
+    // its run for a change, and what it gives the focus with.
+    func("LIST_CONVERT", 0x100c570, "wheel", &[
+        Sig { scope: Scope::Code, pattern: "41 56 56 57 55 53 48 83 EC 30 4C 8D 74 24 ?? 48 89 CE", pick: Pick::At(0) },
+    ]),
+    func("LIST_CHANGED", 0x1b0f490, "wheel", &[
+        Sig { scope: Scope::Code, pattern: "41 57 41 56 41 54 56 57 55 53 48 83 EC 40 48 8D 74 24 ??", pick: Pick::At(0) },
+    ]),
+    // The same two of the converter that makes a scrolling list's tiles.
+    func("ROW_CONVERT", 0x5a54d30, "wheel", &[
+        Sig { scope: Scope::Code, pattern: "41 57 41 56 41 54 56 57 55 53 48 81 EC 10 01 00 00 48 8D 7C 24 30 48 89 CE 4D 89 C6 49 89 D7 48 89 F9", pick: Pick::At(0) },
+    ]),
+    func("ROW_CHANGED", 0x22e4180, "wheel", &[
+        Sig { scope: Scope::Code, pattern: "41 57 41 56 41 55 41 54 56 57 55 53 48 81 EC 88 00 00 00 4C 8D 7C 24 28 49 89 CE 4C 89 CB 4D 89 C4 48 89 D7 4C 89 F9", pick: Pick::At(0) },
+    ]),
+    // An element's `Visible`, with what its bindings are told.
+    func("SET_VISIBLE", 0xb844a0, "wheel", &[
+        Sig { scope: Scope::Code, pattern: "56 48 83 EC 20 38 91 54 01 00 00 75 06 48 83 C4 20 5E C3 88 91 54 01 00 00 BA A2 06 A8 E1", pick: Pick::At(0) },
+    ]),
+    // What a menu does with a stick's two axes.
+    func("ANALOG_UPDATE", 0x2251970, "wheel", &[
+        Sig { scope: Scope::Code, pattern: "41 56 56 57 55 53 48 81 EC 90 00 00 00 C5 F8 29 BC 24 80 00 00 00 C5 F8 29 74 24 70 48 89 CE 48 8B 49 08 4C 89 CB 4C 89 C7", pick: Pick::At(0) },
+    ]),
+    func("LIST_FOCUS", 0x22e4460, "wheel", &[
+        Sig { scope: Scope::Code, pattern: "56 57 48 83 EC 28 89 D7 48 8D 54 24 ?? 44 89 C6 C7 02 21 BB 17 2E", pick: Pick::At(0) },
+        Sig { scope: Scope::Code, pattern: "89 F2 41 89 F0 48 83 C4 30 5B 5F 5E E9 ?? ?? ?? ??", pick: Pick::Rel { disp: 13, end: 17 } },
+    ]),
 ];
