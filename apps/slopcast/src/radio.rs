@@ -299,8 +299,8 @@ fn keys() {
         // SAFETY: plain key state queries.
         let (down, shift) = unsafe { (GetAsyncKeyState(i32::from(VK_F11)) as u16 & 0x8000 != 0, GetAsyncKeyState(i32::from(VK_SHIFT)) as u16 & 0x8000 != 0) };
         // Only in the game: F11 in a browser is not for us. Shift+F11 is
-        // the probe's mark key, when the probe is on.
-        if down && !was_down && crate::overlay::in_front().is_some() && !(shift && crate::radioprobe::wanted()) {
+        // radioview's, or the probe's mark key when the probe is on.
+        if down && !was_down && crate::overlay::in_front().is_some() && !shift {
             crate::radioslot::request();
         }
         was_down = down;
@@ -315,7 +315,12 @@ fn keys() {
 fn message(line: &str, stations: usize, log: Option<&Path>) -> Notice {
     if line.contains(": on:") {
         let what = if stations == 1 { "1 station".into() } else { format!("{stations} stations") };
-        Notice { kind: Kind::On, state: "On".into(), notes: vec![format!("{what} in the car's radio menu")] }
+        let mut notes = vec![format!("{what} in the car's radio menu")];
+        // Once, at the start: F11's own stay as small as they are.
+        if line.ends_with(" (auto)") {
+            notes.push("Shift+F11: list or wheel".into());
+        }
+        Notice { kind: Kind::On, state: "On".into(), notes }
     } else if line.contains(": off:") {
         Notice { kind: Kind::Off, state: "Off".into(), notes: vec!["F11 brings your stations back".into()] }
     } else {

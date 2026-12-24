@@ -57,6 +57,7 @@ fn apply_settings(dir: &Path, dll: &Path) {
     let mut pairs: Vec<(String, String)> = vec![("SLOPCAST_DIR".to_owned(), dir.to_string_lossy().into_owned())];
     pairs.extend(DEFAULTS.iter().map(|&(k, v)| (k.to_owned(), v.to_owned())));
     let ini = [dir, dll].iter().map(|d| d.join("slopcast.ini")).find(|p| p.is_file());
+    let _ = INI.set(ini.clone().unwrap_or_else(|| dir.join("slopcast.ini")));
     if let Some(text) = ini.and_then(|p| std::fs::read_to_string(p).ok()) {
         for line in text.lines() {
             let line = line.split('#').next().unwrap_or("").trim();
@@ -76,6 +77,13 @@ fn apply_settings(dir: &Path, dll: &Path) {
             unsafe { std::env::set_var(k, v) };
         }
     }
+}
+
+/// Where the settings are read from at the next start.
+static INI: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn ini_path() -> Option<&'static Path> {
+    INI.get().map(PathBuf::as_path)
 }
 
 /// Where the research logs (`radio-*.log`) and the panel dumps go: the loader's
@@ -109,8 +117,8 @@ fn init_log(dir: &Path) {
 fn run(dir: &Path) {
     init_log(dir);
     tracing::info!("slopcast {}: loaded", env!("CARGO_PKG_VERSION"));
-    if !crate::radio::wanted() && !crate::radioprobe::wanted() {
-        tracing::info!("slopcast: off: no station pack in radio\\ and no SLOPCAST_SLOT or SLOPCAST_PROBE");
+    if !crate::radio::wanted() && !crate::radioprobe::wanted() && !crate::radiowheel::wanted() {
+        tracing::info!("slopcast: off: no station pack in radio\\ and no SLOPCAST_SLOT, SLOPCAST_PROBE or SLOPCAST_WHEEL");
         return;
     }
     let started = Instant::now();
@@ -130,6 +138,12 @@ fn run(dir: &Path) {
     if let Err(e) = crate::addr::init(base, file.as_deref(), true) {
         tracing::warn!("slopcast: off: {e}");
         return;
+    }
+    // First: the menu's layout is read once, early in the session.
+    crate::radiowheel::start(base);
+    // Shift+F11 is the probe's own while that is on.
+    if !crate::radioprobe::wanted() {
+        crate::radioview::start();
     }
     if let Ok(d) = std::env::var("SLOPCAST_PANEL_DUMP") {
         crate::overlay::dump_to(home(dir).join(d));

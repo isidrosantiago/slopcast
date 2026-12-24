@@ -16,6 +16,8 @@ Slopcast is a DLL for the mods folder of VODKA, the PC runtime the game runs in.
 
 A message at the top left of the game says when your stations are on. **F11** hides them and brings them back.
 
+**List or wheel.** **Shift+F11** opens a small window where you pick how the radio menu shows the stations: the game's own row, or every station in a ring. On the wheel, point with the right stick or the mouse, step with LB and RB, and scroll to change pages. A change shows the next time you open the radio menu.
+
 Studio installs into `%LOCALAPPDATA%\Slopcast Studio\`. On its **Game mod** page, **Remove** takes the mod out of the game and leaves your stations in place.
 
 **After Studio updates,** close the game, open **Game mod** and choose **Update**. Updating Studio alone doesn't change the mod in your game.

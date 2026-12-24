@@ -94,26 +94,26 @@ const BODY_W: usize = 96;
 const BODY_H: usize = 140;
 const BODY_AT: (f32, f32) = (80.0, 50.0);
 
-type Colour = [f32; 3];
-const PANEL: Colour = [19.0, 24.0, 32.0];
-const TEXT: Colour = [232.0, 237.0, 244.0];
-const TEXT_2: Colour = [170.0, 181.0, 196.0];
-const GREY: Colour = [135.0, 148.0, 166.0];
-const LIME: Colour = [158.0, 226.0, 80.0];
+pub type Colour = [f32; 3];
+pub const PANEL: Colour = [19.0, 24.0, 32.0];
+pub const TEXT: Colour = [232.0, 237.0, 244.0];
+pub const TEXT_2: Colour = [170.0, 181.0, 196.0];
+pub const GREY: Colour = [135.0, 148.0, 166.0];
+pub const LIME: Colour = [158.0, 226.0, 80.0];
 const RED: Colour = [255.0, 122.0, 107.0];
 
 /// A bitmap in memory with 32 bits a pixel, all zero when made.
-struct Bitmap {
-    dc: HDC,
+pub struct Bitmap {
+    pub dc: HDC,
     bitmap: HBITMAP,
     old: HGDIOBJ,
-    bits: *mut u32,
-    len: usize,
+    pub bits: *mut u32,
+    pub len: usize,
 }
 
 impl Bitmap {
     /// None if Windows refuses.
-    fn new(size: SIZE) -> Option<Bitmap> {
+    pub fn new(size: SIZE) -> Option<Bitmap> {
         // SAFETY: plain calls; what is made is freed here or when dropped.
         unsafe {
             let dc = CreateCompatibleDC(std::ptr::null_mut());
@@ -134,7 +134,7 @@ impl Bitmap {
         }
     }
 
-    fn pixels(&self) -> &[u32] {
+    pub fn pixels(&self) -> &[u32] {
         // SAFETY: the bitmap's own memory, of that size.
         unsafe { std::slice::from_raw_parts(self.bits, self.len) }
     }
@@ -152,7 +152,7 @@ impl Drop for Bitmap {
 }
 
 /// Text in one font: measured, or drawn white into a bitmap.
-struct Text {
+pub struct Text {
     wide: Vec<u16>,
     height: i32,
     weight: u32,
@@ -160,13 +160,13 @@ struct Text {
 }
 
 impl Text {
-    fn new(text: &str, height: i32, weight: u32, wraps: bool) -> Text {
+    pub fn new(text: &str, height: i32, weight: u32, wraps: bool) -> Text {
         Text { wide: text.encode_utf16().collect(), height, weight, wraps }
     }
 
     /// Draws it with its corner at `x`, `y` and at most `width` wide, or
     /// (`only_measure`) nothing. Its size.
-    fn draw(&self, dc: HDC, x: i32, y: i32, width: i32, only_measure: bool) -> (i32, i32) {
+    pub fn draw(&self, dc: HDC, x: i32, y: i32, width: i32, only_measure: bool) -> (i32, i32) {
         let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
         let how = DT_NOPREFIX | if self.wraps { DT_WORDBREAK | DT_EDITCONTROL } else { DT_SINGLELINE };
         // SAFETY: plain calls with our own bitmap, font and text.
@@ -343,14 +343,14 @@ fn body(x: f32, y: f32, across: f32) -> (Colour, f32) {
 }
 
 /// Puts a colour over what is there. The colours are already times the alpha.
-fn over(under: &mut [f32; 4], colour: Colour, alpha: f32) {
+pub fn over(under: &mut [f32; 4], colour: Colour, alpha: f32) {
     let [r, g, b] = colour;
     for (u, c) in under.iter_mut().zip([r, g, b, 255.0]) {
         *u = c * alpha + *u * (1.0 - alpha);
     }
 }
 
-fn mix(a: Colour, b: Colour, t: f32) -> Colour {
+pub fn mix(a: Colour, b: Colour, t: f32) -> Colour {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
