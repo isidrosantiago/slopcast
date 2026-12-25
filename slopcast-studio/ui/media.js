@@ -124,6 +124,29 @@ function mp4(b) {
 
 // --------------------------------------------------------------- audio
 
+/** Songs over this many seconds are not decoded here but by the app
+ *  (convert.rs): decoded, an hour takes gigabytes, and the window goes black
+ *  on a PC without them. */
+export const LONG = 600;
+
+/** A song's length in seconds from its header, without decoding it: null when
+ *  the browser cannot play the file, Infinity when the file does not say. */
+export function songLength(file) {
+  return new Promise((done) => {
+    const audio = new Audio(), url = URL.createObjectURL(file);
+    const end = (seconds) => {
+      audio.onloadedmetadata = audio.onerror = null;
+      audio.removeAttribute("src");
+      URL.revokeObjectURL(url);
+      done(seconds);
+    };
+    audio.preload = "metadata";
+    audio.onloadedmetadata = () => end(Number.isNaN(audio.duration) ? null : audio.duration);
+    audio.onerror = () => end(null);
+    audio.src = url;
+  });
+}
+
 /** The file's audio, at RATE (the browser decodes MP3, AAC, Ogg, FLAC, WAV). */
 export async function decode(bytes) {
   const ctx = new OfflineAudioContext(2, 1, RATE);

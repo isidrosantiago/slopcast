@@ -12,7 +12,7 @@ Slopcast is a DLL for the mods folder of VODKA, the PC runtime the game runs in.
 
 1. Download **`Slopcast-Studio-Setup-<version>.exe`** from [Releases](../../releases) and run it. No admin rights are needed. The setup isn't signed yet, so Windows may say "Windows protected your PC": choose **More info → Run anyway**.
 2. Open **Slopcast Studio** from the desktop or the Start menu. The first time, it opens on **Game mod**: it has found VODKA's mods folder and your game exe through the VODKA launcher, and checked that the mod can run on that exe. With the game closed, click **Install**.
-3. Make a station: a name, a picture, and some of your own songs (MP3, M4A, OGG, FLAC or WAV). Then start the game, get in a car, and hold **Left arrow** for the station menu.
+3. Make a station: a name, a picture, and some of your own songs (MP3, M4A, OGG, FLAC or WAV; over 30 minutes, not OGG). Then start the game, get in a car, and hold **Left arrow** for the station menu.
 
 A message at the top left of the game says when your stations are on. **F11** hides them and brings them back.
 

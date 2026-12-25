@@ -3,7 +3,8 @@
 //!
 //! The window (ui/) does what a browser does well: it decodes the user's
 //! songs (MP3, AAC, OGG, FLAC, WAV) and turns them into WAV, reads their
-//! tags, and crops the logo. This side finds the mods folder, lists and
+//! tags, and crops the logo. Long songs would take it gigabytes: this side
+//! converts those (convert.rs). It also finds the mods folder, lists and
 //! loads stations, and writes them: a save goes to a staging folder first,
 //! is checked with the mod's own checks, and only then replaces the
 //! station's folder, so a failed save leaves the old station as it was.
@@ -19,6 +20,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod convert;
 mod report;
 mod store;
 
@@ -119,15 +121,26 @@ fn staging(app: &App, token: u32) -> Reply<PathBuf> {
     app.saves.lock().map_err(|_| "busy")?.open.get(&token).map(|(s, _)| s.clone()).ok_or_else(|| "this save is no longer open".into())
 }
 
-/// One file of a save, its bytes as the body; headers `x-token` and
-/// `x-path` (the file's path in the pack: `logo.png` or `tracks/NN.wav`).
-#[tauri::command]
+/// One piece of a file of a save, its bytes as the body; headers `x-token`,
+/// `x-path` (the file's path in the pack: `logo.png` or `tracks/NN.wav`, or
+/// `source.<ext>`, a song for `convert_song`) and `x-at` (where in the file
+/// the piece goes: they come in order). In pieces because the whole body is
+/// copied several times on the way here, on the window's own thread.
+#[tauri::command(async)]
 fn write_file(app: State<'_, App>, request: Request<'_>) -> Reply<()> {
     let InvokeBody::Raw(bytes) = request.body() else { return Err("the file's bytes did not come as raw data".into()) };
     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let token: u32 = header("x-token").and_then(|t| t.parse().ok()).ok_or("no save token")?;
     let path = header("x-path").ok_or("no file path")?;
-    store::write(&staging(&app, token)?, &path, bytes)
+    let at: u64 = header("x-at").and_then(|t| t.parse().ok()).ok_or("no place in the file")?;
+    store::write(&staging(&app, token)?, &path, at, bytes)
+}
+
+/// Turns the song sent as `from` (`source.<ext>`) into the save's `to`.
+/// Returns its length in seconds.
+#[tauri::command(async)]
+fn convert_song(app: State<'_, App>, token: u32, from: String, to: String) -> Reply<f64> {
+    store::convert(&staging(&app, token)?, &from, &to)
 }
 
 /// Copies a file the station already has (a kept song, the kept logo) into
@@ -448,6 +461,7 @@ fn main() {
             delete_station,
             begin_save,
             write_file,
+            convert_song,
             keep_file,
             commit_save,
             cancel_save,

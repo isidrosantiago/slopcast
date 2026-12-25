@@ -1,11 +1,11 @@
 // Slopcast Studio's window: the station library, the station page, settings, and saving.
-import { readTags, decode, wav, logo, clock } from "./media.js";
+import { readTags, decode, wav, logo, clock, songLength, LONG } from "./media.js";
 import { sleeveFor, drawSleeve, accentOf, APP_ACCENT } from "./sleeve.js";
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
 
-/** The station open on its page. tracks: {src: "existing"|"new", file?, blob?, title, artist, seconds, lufs?, kind?} */
+/** The station open on its page. tracks: {src: "existing"|"new", file?, blob?, long?, title, artist, seconds, lufs?, kind?} */
 let current = null;
 /** Every station in the mods folder, with its cover (an image URL) and accent. */
 let stations = [];
@@ -702,10 +702,13 @@ async function addSongs(files) {
   for (const [i, file] of list.entries()) {
     setStatus(`Reading ${i + 1} of ${list.length}: ${file.name}`);
     try {
-      const bytes = await file.arrayBuffer();
+      const length = await songLength(file);
+      const long = length !== null && length > LONG;
+      // The tags are at the start: a long song is not read whole for them.
+      const bytes = await (long ? file.slice(0, 16 << 20) : file).arrayBuffer();
       const tags = readTags(bytes, file.name);
-      const audio = await decode(bytes);
-      current.tracks.push({ src: "new", blob: file, title: tags.title, artist: tags.artist, seconds: audio.duration });
+      const seconds = long ? (Number.isFinite(length) ? length : 0) : (await decode(bytes)).duration;
+      current.tracks.push({ src: "new", blob: file, long, title: tags.title, artist: tags.artist, seconds });
       added++;
     } catch {
       failed.push(file.name);
@@ -789,6 +792,7 @@ async function save() {
       setStatus(`Saving song ${i + 1} of ${current.tracks.length}…`);
       $("save").textContent = `Saving ${i + 1}/${current.tracks.length}`;
       if (t.src === "existing") await invoke("keep_file", { token, from: t.file, to: file });
+      else if (t.long) await sendLong(token, file, t, `song ${i + 1} of ${current.tracks.length}`);
       else await send(token, file, wav(await decode(await t.blob.arrayBuffer())));
       const entry = { file, title: t.title.trim(), artist: t.artist.trim(), seconds: Math.round(t.seconds * 100) / 100 };
       // A kept song's loudness stays; new songs are measured when it saves.
@@ -821,8 +825,39 @@ async function save() {
   }
 }
 
-function send(token, path, bytes) {
-  return invoke("write_file", bytes, { headers: { "x-token": String(token), "x-path": path } });
+/** Bytes per write_file: each piece is copied several times on its way to the app. */
+const PIECE = 4 << 20;
+
+/** Sends a file of the save (a Uint8Array or a Blob) a piece at a time. */
+async function send(token, path, data, progress = () => {}) {
+  const size = data.size ?? data.length;
+  for (let at = 0; at === 0 || at < size; at += PIECE) {
+    progress(Math.floor((at / size) * 100));
+    const piece = data.slice(at, at + PIECE);
+    const bytes = piece instanceof Blob ? new Uint8Array(await piece.arrayBuffer()) : piece;
+    await invoke("write_file", bytes, { headers: { "x-token": String(token), "x-path": path, "x-at": String(at) } });
+  }
+}
+
+/** Over this many seconds a song the app cannot convert (Ogg and Opus, where Windows has no decoder for them) is refused:
+ *  decoding it here could take all the PC's memory. */
+const TOO_LONG = 1800;
+
+/** Sends a long song as it is, for the app to convert. */
+async function sendLong(token, to, t, which) {
+  const ext = /\.(mp3|m4a|mp4|aac|ogg|opus|flac|wav|webm)$/i.exec(t.blob.name)?.[1].toLowerCase() ?? "mp3";
+  const from = `source.${ext}`;
+  await send(token, from, t.blob, (done) => setStatus(`Saving ${which}: ${done}%`));
+  setStatus(`Converting ${which}. A long one takes a moment…`);
+  try {
+    t.seconds = await invoke("convert_song", { token, from, to });
+  } catch (e) {
+    if (!t.seconds || t.seconds > TOO_LONG) {
+      const hint = /cannot convert/.test(e) ? ". Turn it into an MP3 and add that instead." : ".";
+      throw `${t.blob.name}: ${e}${hint}`;
+    }
+    await send(token, to, wav(await decode(await t.blob.arrayBuffer())));
+  }
 }
 
 async function remove() {
