@@ -282,18 +282,50 @@ pub fn begin(radio: &Path, name: &str, folder: Option<&str>) -> Result<(PathBuf,
     Ok((staging, replaces))
 }
 
-/// Only the files a pack written here has.
+/// The kinds of song file Studio takes (`#add-songs` in ui/index.html).
+const SONGS: [&str; 9] = ["mp3", "m4a", "mp4", "aac", "ogg", "opus", "flac", "wav", "webm"];
+
+/// Whether `path` is a song on its way to being converted: gone before the
+/// pack is put in place.
+fn is_source(path: &str) -> bool {
+    path.strip_prefix("source.").is_some_and(|ext| SONGS.contains(&ext))
+}
+
+/// Only the files a pack written here has, and a song to convert.
 fn allowed(path: &str) -> Result<PathBuf, String> {
-    let ok = path == "logo.png" || (path.starts_with("tracks/") && path.ends_with(".wav") && path.len() <= 40 && !path[7..].contains(['/', '\\']));
+    let ok = path == "logo.png" || is_source(path) || (path.starts_with("tracks/") && path.ends_with(".wav") && path.len() <= 40 && !path[7..].contains(['/', '\\']));
     if !ok {
         return Err(format!("{path:?} is not a file of a station"));
     }
     radiopack::relative(path)
 }
 
-pub fn write(staging: &Path, path: &str, bytes: &[u8]) -> Result<(), String> {
+/// Writes `bytes` at `at` in the file: 0 starts it anew, else they go on
+/// where it ends.
+pub fn write(staging: &Path, path: &str, at: u64, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
     let to = staging.join(allowed(path)?);
-    std::fs::write(&to, bytes).map_err(|e| format!("{} cannot be written: {e}", to.display()))
+    let fail = |e: std::io::Error| format!("{} cannot be written: {e}", to.display());
+    if at == 0 {
+        return std::fs::write(&to, bytes).map_err(fail);
+    }
+    let mut file = std::fs::OpenOptions::new().append(true).open(&to).map_err(fail)?;
+    if file.metadata().map_err(fail)?.len() != at {
+        return Err(format!("{} did not arrive whole", to.display()));
+    }
+    file.write_all(bytes).map_err(fail)
+}
+
+/// Converts the staged song `from` into the staged `to` (convert.rs), and
+/// removes `from` either way. Returns the song's length in seconds.
+pub fn convert(staging: &Path, from: &str, to: &str) -> Result<f64, String> {
+    if !is_source(from) {
+        return Err(format!("{from:?} is not a song to convert"));
+    }
+    let from = staging.join(allowed(from)?);
+    let done = allowed(to).and_then(|to| crate::convert::to_wav(&from, &staging.join(to)));
+    let _ = std::fs::remove_file(&from);
+    done
 }
 
 pub fn keep(station: &Path, staging: &Path, from: &str, to: &str) -> Result<(), String> {
@@ -463,9 +495,31 @@ mod tests {
     fn only_pack_files_are_written() {
         assert!(allowed("logo.png").is_ok());
         assert!(allowed("tracks/01.wav").is_ok());
-        for bad in ["station.json", "../x.wav", "tracks/../../x.wav", "tracks/a/b.wav", "x.exe"] {
+        assert!(allowed("source.mp3").is_ok());
+        for bad in ["source.exe", "source.", "source.mp3/x", "station.json", "../x.wav", "tracks/../../x.wav", "tracks/a/b.wav", "x.exe"] {
             assert!(allowed(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_file_comes_in_pieces_and_in_order() {
+        let radio = std::env::temp_dir().join(format!("slopcast-studio-pieces-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&radio);
+        let (staging, _) = begin(&radio, "Pieces", None).unwrap();
+        write(&staging, "tracks/001.wav", 0, b"RI").unwrap();
+        write(&staging, "tracks/001.wav", 2, b"FF").unwrap();
+        assert!(write(&staging, "tracks/001.wav", 9, b"late").is_err());
+        assert!(write(&staging, "tracks/002.wav", 4, b"no start").is_err());
+        assert_eq!(std::fs::read(staging.join("tracks/001.wav")).unwrap(), b"RIFF");
+        // Sent again from the start, it is a new file.
+        write(&staging, "tracks/001.wav", 0, b"new").unwrap();
+        assert_eq!(std::fs::read(staging.join("tracks/001.wav")).unwrap(), b"new");
+        // A song that does not convert is not left in the pack.
+        write(&staging, "source.mp3", 0, b"not a song").unwrap();
+        assert!(convert(&staging, "source.mp3", "tracks/003.wav").is_err());
+        assert!(!staging.join("source.mp3").exists() && !staging.join("tracks/003.wav").exists());
+        assert!(convert(&staging, "tracks/001.wav", "tracks/003.wav").is_err());
+        std::fs::remove_dir_all(&radio).unwrap();
     }
 
     #[test]
@@ -482,8 +536,8 @@ mod tests {
         // A second of a 997 Hz sine at half scale (about -6 LUFS).
         let data: Vec<u8> = (0..48_000).flat_map(|i| ((0.5 * (std::f64::consts::TAU * 997.0 * f64::from(i) / 48_000.0).sin() * 32767.0) as i16).to_le_bytes()).collect();
         let song = radiopack::wav::make(1, 1, 48_000, 16, &data);
-        write(&staging, "tracks/001.wav", &song).unwrap();
-        write(&staging, "tracks/002.wav", &song).unwrap();
+        write(&staging, "tracks/001.wav", 0, &song).unwrap();
+        write(&staging, "tracks/002.wav", 0, &song).unwrap();
         let json = r#"{"format":1,"name":"Loud","tracks":[{"file":"tracks/001.wav"},{"file":"tracks/002.wav","lufs":-20.0}]}"#;
         commit(&radio, &staging, None, json).unwrap();
         let s = radiopack::load(&radio.join("Loud")).unwrap();
@@ -507,14 +561,14 @@ mod tests {
         // A new station.
         let (staging, none) = begin(&radio, "My Station", None).unwrap();
         assert!(none.is_none());
-        write(&staging, "tracks/01.wav", b"RIFF").unwrap();
+        write(&staging, "tracks/01.wav", 0, b"RIFF").unwrap();
         let json = r#"{"format":1,"name":"My Station","tracks":[{"file":"tracks/01.wav","title":"A"}]}"#;
         assert_eq!(commit(&radio, &staging, None, json).unwrap(), "My Station");
         let first = radiopack::load(&radio.join("My Station")).unwrap().object();
         assert_eq!(first, Some(radiopack::SAFE_OBJECTS[0]), "a new station gets its own object");
         // A second station gets the next one; the first keeps its own.
         let (staging, _) = begin(&radio, "Other", None).unwrap();
-        write(&staging, "tracks/01.wav", b"RIFF").unwrap();
+        write(&staging, "tracks/01.wav", 0, b"RIFF").unwrap();
         commit(&radio, &staging, None, r#"{"format":1,"name":"Other","tracks":[{"file":"tracks/01.wav"}]}"#).unwrap();
         assert_eq!(radiopack::load(&radio.join("Other")).unwrap().object(), Some(radiopack::SAFE_OBJECTS[1]));
         delete(&radio, "Other").unwrap();
