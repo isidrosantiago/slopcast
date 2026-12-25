@@ -36,9 +36,11 @@
 //! whose entry is there already keeps it ([`place`]).
 //!
 //! The new array must come from the title's own allocator: one of ours
-//! (far above the title's console address range, 0x1_xxxx_xxxx) hid the
-//! station from the menu entirely, the same array in a page of the title's
-//! range showed it with the borrowed logo (run 12). That allocator is the
+//! (at 0x238_xxxx_xxxx, above every address the title's memory can have,
+//! [`TITLE_HIGH`]) hid the station from the menu entirely, the same array in
+//! a page of the title's range showed it with the borrowed logo (run 12).
+//! Where in that range the title's heap lies differs between PCs: usually
+//! 0x1_xxxx_xxxx, but 0x9_xxxx_xxxx in report SC-X46N. That allocator is the
 //! calling thread's, so F11 only asks; the switch is made on the next tick
 //! of the mod's native hook, on a script thread ([`tick`]).
 
@@ -54,9 +56,11 @@ pub(crate) const OWNER_GLOBAL: Addr = Addr(0xab5_cdf8);
 /// swaps its arguments and jumps on.
 pub(crate) const ALLOC: Addr = Addr(0x4d9_c140);
 const ALLOC_ENTRY: [u8; 9] = [0x48, 0x89, 0xc8, 0x48, 0x89, 0xd1, 0x48, 0x89, 0xc2];
-/// The title's console address range: where its own memory lies.
-const TITLE_LOW: usize = 0x1_0000_0000;
-const TITLE_HIGH: usize = 0x3_0000_0000;
+/// Where the title's own memory can lie: VODKA lets Windows place it
+/// anywhere from 4 GiB up to 2^40 (`address_range` in its
+/// crates\larp-hle xmem.rs), so nothing narrower holds on every PC.
+const TITLE_LOW: usize = 1 << 32;
+const TITLE_HIGH: usize = 1 << 40;
 /// Bytes per entry of the name and logo array.
 const ENTRY: usize = 0x18;
 /// The flag bit that keeps a station out of the menu.
@@ -226,6 +230,11 @@ fn auto(image: usize) {
     *RESULT.lock().unwrap_or_else(|e| e.into_inner()) = Some(line);
 }
 
+/// Whether the title's own memory can lie at `at`.
+fn in_title_range(at: usize) -> bool {
+    (TITLE_LOW..TITLE_HIGH).contains(&at)
+}
+
 /// `bytes` from the title's allocator, 16-byte aligned, inside the title's
 /// range; or why not.
 pub(crate) fn title_alloc(image: usize, bytes: usize) -> Result<usize, String> {
@@ -239,7 +248,7 @@ pub(crate) fn title_alloc(image: usize, bytes: usize) -> Result<usize, String> {
     if at == 0 {
         return Err("the title's allocator gave nothing".into());
     }
-    if !(TITLE_LOW..TITLE_HIGH).contains(&at) {
+    if !in_title_range(at) {
         // Not where the title's own memory is: not usable (and not ours to
         // free with another allocator); left as it is.
         return Err(format!("the title's allocator gave {at:#x}, outside its range"));
@@ -431,6 +440,16 @@ mod tests {
         // The title's own stations are never taken.
         assert!(matches!(place(0, None, 7, false), Place::LeaveOut(_)));
         assert!(matches!(place(HIDDEN, Some(8), 7, true), Place::LeaveOut(_)));
+    }
+
+    #[test]
+    fn the_title_s_heap_may_lie_anywhere_vodka_puts_it() {
+        // The usual place, and the one of report SC-X46N.
+        assert!(in_title_range(0x1_3864_42c0));
+        assert!(in_title_range(0x9_37a6_9bc0));
+        // This DLL's own heap (run 12), and 32-bit addresses.
+        assert!(!in_title_range(0x238_0000_0000));
+        assert!(!in_title_range(0xffff_fff0));
     }
 
     #[test]

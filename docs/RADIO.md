@@ -333,7 +333,9 @@ All of this runs on a script thread (`dll_tick`):
 
 - A grown name/logo array allocated by the DLL landed at `0x238_xxxx_xxxx`, and the station **vanished from the menu**.
 - The same array in a page inside the title's range showed the station with its logo.
-- So title code stores 32-bit offsets, and the array must come from the title's allocator.
+- So the array must come from the title's allocator. Why is not proven: an earlier note here said title code keeps 32-bit offsets, but the by-id lookup (`title+0x2462970`) uses the whole pointer. What is known is that `0x238_xxxx_xxxx` is above 2^40, the highest address VODKA gives the title.
+
+**Where the title's memory lies:** anywhere from 4 GiB to 2^40. VODKA's `XMemVirtualAlloc` (`crates/larp-hle/src/modules/xmem.rs`, `address_range`) leaves the place to Windows. It is usually `0x1_xxxx_xxxx`, but was `0x9_3xxx_xxxx` in report SC-X46N, the title's own textures included. 1.4.0 and earlier only took `0x1_0000_0000`..`0x3_0000_0000` and showed no stations there.
 
 ### Media volume (muting the game's station)
 
@@ -561,7 +563,7 @@ The title's file used for static analysis is VODKA's cached copy, `%APPDATA%\app
 - **GTA V radio native hashes**: the ids differ in this game.
 - **Hijacking the audio with Spotify**: the Web API gives no audio, and capturing Spotify output breaks its developer terms. This was dropped before the station work began.
 - **Lowering the name/logo array count** to remove a station: the menu's list doesn't use it.
-- **Arrays allocated by the DLL outside the title's range**: title code keeps 32-bit offsets, so the station silently disappears.
+- **Arrays allocated by the DLL outside the title's range**: the station silently disappears (see "The title's allocator").
 - **Writing the Media volume float** (`title+0x759487c`): the game overwrites it every frame. Write the int setting instead.
 - **Overwriting an existing logo's pixels**, or swapping `g_tex_mip_slots`: VODKA manages and uploads those itself.
 - **Making up a new logo key** on its own: the menu never asks for it (run 20). It works once the key is in the texture lookup's index (see above).
