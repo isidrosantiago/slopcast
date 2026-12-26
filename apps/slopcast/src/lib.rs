@@ -5,12 +5,14 @@
 //! has (crates\modsig), detours one script native to get a place on a script
 //! thread (hook.rs), and runs the radio from there.
 
+mod about;
 mod addr;
 mod detour;
 mod front;
 mod hook;
 mod notice;
 mod overlay;
+mod perf;
 mod radio;
 mod radioargs;
 mod radioengine;

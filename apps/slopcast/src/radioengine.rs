@@ -108,6 +108,12 @@ pub(crate) fn playing(station: usize) -> Option<usize> {
     (v != 0 && (v >> 32) as usize == station + 1).then_some((v & 0xffff_ffff) as usize)
 }
 
+/// The name of the station the engine plays, if one of ours is on.
+pub(crate) fn station_on() -> Option<&'static str> {
+    let station = WANT.load(Ordering::Relaxed).checked_sub(1)?;
+    crate::radio::stations().get(station).map(|s| s.name.as_str())
+}
+
 /// The feeder: `track` of `station` starts at ring sample `at`.
 fn starts_at(station: usize, track: usize, at: usize) {
     PENDING.store(((station as u64 + 1) << 32) | track as u64, Ordering::Relaxed);
@@ -436,6 +442,7 @@ const KEEP_STATION_MS: u64 = 1500;
 
 /// In place of the decoder's output step.
 extern "C" fn opus_output(decoder: usize) -> usize {
+    let timed = crate::perf::AUDIO.time();
     let feed = FEED.iter().position(|s| decoder != 0 && s.load(Ordering::Relaxed) == decoder).map(|i| (i, FEED_STATION[i].load(Ordering::Relaxed)));
     let mute = feed.is_none() && MUTE.iter().any(|s| decoder != 0 && s.load(Ordering::Relaxed) == decoder);
     if feed.is_some() || mute {
@@ -453,6 +460,8 @@ extern "C" fn opus_output(decoder: usize) -> usize {
         // `output_buffer` checked it.
         crate::radiometer::measure(decoder, unsafe { std::slice::from_raw_parts(dst, frames * ch) }, ch);
     }
+    // The game's own part is not the mod's time.
+    drop(timed);
     // SAFETY: the function as it was (the detour's trampoline).
     let original: extern "C" fn(usize) -> usize = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     original(decoder)

@@ -152,6 +152,7 @@ fn build() -> Box<[(u32, &'static [u8], bool)]> {
 }
 
 fn ours(label: u32) -> Option<(*const u8, bool)> {
+    crate::perf::TEXTS.fetch_add(1, Ordering::Relaxed);
     let t = TEXTS.get()?;
     t.binary_search_by_key(&label, |&(l, _, _)| l).ok().map(|i| (t[i].1.as_ptr(), t[i].2))
 }

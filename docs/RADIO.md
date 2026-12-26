@@ -399,13 +399,16 @@ The rest of the mod:
 
 - `lib.rs` declares the modules and holds `DllMain`.
 - `front.rs` makes the mod's folder (`mods\slopcast\` beside the DLL), reads `slopcast.ini` there (or beside the DLL), writes `slopcast.log`, waits for the title, resolves the addresses, starts `radio.rs` (and `radioprobe.rs` if asked for) and installs the hook. Its `dll_tick` calls `world::tick`, `radioslot::tick`, `radiologohook::tick` and `radioengine::tick`.
-- `hook.rs` detours PLAYER_PED_ID: every call of it runs `addr::tick` and `dll_tick` on a script thread. It also has `call()`, which calls a native handler from there.
-- `addr.rs` resolves every `Addr` key through `crates/modsig` at start. The `base` group (the hook and the world watch) and the `radio` group must be complete or the mod stays off; the `probe` group (LOCK, COMMAND_LOCK) serves only the research probe.
+- `hook.rs` detours PLAYER_PED_ID: every call of it runs `perf::tick`, `addr::tick` and `dll_tick` on a script thread. It also has `call()`, which calls a native handler from there.
+- `addr.rs` resolves every `Addr` key through `crates/modsig` at start. The `base` group (the hook and the world watch) and the `radio` group must be complete or the mod stays off; the `probe` group (LOCK, COMMAND_LOCK) serves only the research probe, and `perf` (GET_FRAME_COUNT) only the log.
+- `perf.rs` writes one `perf:` line a minute, from the mod's own thread: the game's fps and slowest frame (from the title's GET_FRAME_COUNT; a "stop" is that count standing still for half a second or more: a menu, a loading screen or a freeze), the time spent in the script tick and in the decoder hook, how many texts were looked up, and which of our stations was on. It can't see work the mod makes the *game* do: for that, compare runs with and without the DLL at the same draws per frame (VODKA's `launcher.log` has both every 5 s).
+- `about.rs` writes the `pc:` line (VODKA's version, build and edition, the processor, the graphics cards) and the `mods:` line (the other mods in the process) at start.
+- The log goes through `NoAccount` (`front.rs`), which takes the Windows account's name out of every path with `radiopack::account`, as Studio's reports do. The `addr:` summary comes after the first minute, then only when an address failed.
 - `world.rs` decides when the world began (the player is placed and the game clock runs).
 - `notice.rs` draws the message for the player (On, Off, or why the stations can't be shown): the logo, whose waves light up or go out, in Studio's colours, scaled to the game's window. On and Off are one size. The logo without its waves is `assets/notice-mark.rgba`.
 - `overlay.rs` puts it on screen, in a window of the mod's own at the game's top left. It is put back on top five times a second, because the game covers it when the player comes back from another window, and it waits while they are away. The probe's panel uses the same window.
 - `title.rs` finds the title; `detour.rs` installs detours with the other threads suspended (see [Beside other mods](#beside-other-mods-vicehook-vise)); `xinput.rs` lets the DLL stand in for `xinput1_4.dll`.
-- `crates/modsig/src/table.rs` holds the mod's 37 entries: `base`, `probe` and `radio`.
+- `crates/modsig/src/table.rs` holds the mod's 49 entries: `base`, `perf`, `probe`, `radio` and `wheel`.
 
 ---
 
