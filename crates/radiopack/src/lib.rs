@@ -45,6 +45,7 @@
 //! not leave it. Tracks are WAV (16/24-bit PCM or 32-bit float, mono or
 //! stereo, any rate): the creator app converts other formats when it saves.
 
+pub mod account;
 pub mod logo;
 pub mod loudness;
 pub mod wav;

@@ -30,6 +30,8 @@ pub static ENTRIES: &[Entry] = &[
     native("GET_ENTITY_COORDS", 0x3c09d00, "base", 0x6c660bb25792a0f9),
     native("VI_GET_CLOCK_EPOCH_SECONDS", 0x3cd3220, "base", 0xed1bc94d87027417),
     native("PLAYER_PED_ID", 0x4504480, "base", 0x6471f11ff69d8a77),
+    // The log's fps (perf.rs); the mod runs without it.
+    native("GET_FRAME_COUNT", 0x3e85700, "perf", 0x030eff3e882056a7),
     // The lock every native handler takes, read from two handlers' common
     // shape: `lea rdi, [lock]; mov rcx, rdi; call LOCK` ... `jmp UNLOCK`.
     global("COMMAND_LOCK", 0xaad44e0, "probe", &[

@@ -121,8 +121,10 @@ fn place(flags: u8, entry: Option<u64>, key: u64, cleared: bool) -> Place {
     }
 }
 
+/// Read once: [`tick`] asks on every call of the hook.
 fn auto_wanted() -> bool {
-    std::env::var("SLOPCAST_SLOT_AUTO").as_deref() == Ok("1")
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("SLOPCAST_SLOT_AUTO").as_deref() == Ok("1"))
 }
 
 /// The legacy station: `SLOPCAST_SLOT=<object>,<from>` (`from` is

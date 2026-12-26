@@ -50,22 +50,27 @@ pub fn is_title(base: usize) -> bool {
     (0..count).any(|i| unsafe { std::slice::from_raw_parts((table + i * 40) as *const u8, 8) }.starts_with(b".xbld"))
 }
 
-/// The title's base: a loaded module that is a title (larp loads its prepared
-/// copy as a DLL), else any image-shaped allocation that is one.
-pub fn find() -> Option<usize> {
+/// The modules loaded in this process.
+pub fn modules() -> Vec<usize> {
     let mut modules = vec![std::ptr::null_mut(); 1024];
     let mut needed = 0u32;
     // SAFETY: our own process; the buffer is ours.
-    let ok = unsafe { EnumProcessModules(GetCurrentProcess(), modules.as_mut_ptr(), (modules.len() * 8) as u32, &mut needed) } != 0;
-    if ok {
-        for &m in modules.iter().take(needed as usize / 8) {
-            let mut info: MODULEINFO = unsafe { std::mem::zeroed() };
-            // SAFETY: a module handle of our process.
-            if unsafe { GetModuleInformation(GetCurrentProcess(), m, &mut info, std::mem::size_of::<MODULEINFO>() as u32) } != 0
-                && is_title(info.lpBaseOfDll as usize)
-            {
-                return Some(info.lpBaseOfDll as usize);
-            }
+    if unsafe { EnumProcessModules(GetCurrentProcess(), modules.as_mut_ptr(), (modules.len() * 8) as u32, &mut needed) } == 0 {
+        return Vec::new();
+    }
+    modules.into_iter().take(needed as usize / 8).map(|m| m as usize).collect()
+}
+
+/// The title's base: a loaded module that is a title (larp loads its prepared
+/// copy as a DLL), else any image-shaped allocation that is one.
+pub fn find() -> Option<usize> {
+    for m in modules() {
+        let mut info: MODULEINFO = unsafe { std::mem::zeroed() };
+        // SAFETY: a module handle of our process.
+        if unsafe { GetModuleInformation(GetCurrentProcess(), m as _, &mut info, std::mem::size_of::<MODULEINFO>() as u32) } != 0
+            && is_title(info.lpBaseOfDll as usize)
+        {
+            return Some(info.lpBaseOfDll as usize);
         }
     }
     // A loader that maps the title by hand: walk the allocations.

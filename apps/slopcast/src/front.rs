@@ -24,6 +24,7 @@ pub fn attach(module: usize) {
     if !first {
         return;
     }
+    let _ = MODULE.set(module);
     let dll = dll_dir(module).unwrap_or_else(|| PathBuf::from("."));
     let dir = dll.join(FOLDER);
     let _ = std::fs::create_dir_all(&dir);
@@ -33,6 +34,14 @@ pub fn attach(module: usize) {
 
 /// The mod's own folder, beside the DLL.
 const FOLDER: &str = "slopcast";
+
+/// This DLL's module handle.
+static MODULE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+
+/// This DLL's file.
+pub fn dll_path() -> Option<PathBuf> {
+    crate::title::image_path(*MODULE.get()?)
+}
 
 fn dll_dir(module: usize) -> Option<PathBuf> {
     crate::title::image_path(module).and_then(|p| p.parent().map(Path::to_path_buf))
@@ -110,13 +119,30 @@ fn init_log(dir: &Path) {
     };
     if let Some((path, file)) = places.into_iter().find_map(|p| std::fs::File::create(&p).ok().map(|f| (p, f))) {
         let _ = LOG.set(path);
-        let _ = tracing_subscriber::fmt().with_writer(std::sync::Mutex::new(file)).with_ansi(false).with_target(true).try_init();
+        let _ = tracing_subscriber::fmt().with_writer(std::sync::Mutex::new(NoAccount(file))).with_ansi(false).with_target(true).try_init();
+    }
+}
+
+/// The log's file: players post their logs, so the Windows account's name
+/// is taken out of every path. Each write is one whole line of the log.
+struct NoAccount<W>(W);
+
+impl<W: std::io::Write> std::io::Write for NoAccount<W> {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        self.0.write_all(radiopack::account::without_account(&String::from_utf8_lossy(line)).as_bytes())?;
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
     }
 }
 
 fn run(dir: &Path) {
     init_log(dir);
     tracing::info!("slopcast {}: loaded", env!("CARGO_PKG_VERSION"));
+    // On its own thread: it reads files, and the title does not wait.
+    let _ = std::thread::Builder::new().name("slopcast about".into()).spawn(|| tracing::info!("pc: {}", crate::about::pc()));
     if !crate::radio::wanted() && !crate::radioprobe::wanted() && !crate::radiowheel::wanted() {
         tracing::info!("slopcast: off: no station pack in radio\\ and no SLOPCAST_SLOT, SLOPCAST_PROBE or SLOPCAST_WHEEL");
         return;
@@ -159,6 +185,7 @@ fn run(dir: &Path) {
         return;
     }
     tracing::info!("slopcast: on after {} ms; {}", started.elapsed().as_millis(), crate::addr::summary());
+    crate::perf::report();
 }
 
 /// Each call of the hook (a script thread, inside a native call, hook.rs):
@@ -168,4 +195,18 @@ fn dll_tick(image: usize, original: usize) {
     crate::radioslot::tick(image);
     crate::radiologohook::tick(image);
     crate::radioengine::tick(image);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn the_log_does_not_name_the_account() {
+        let mut log = NoAccount(Vec::new());
+        let line = b"the title is at 0x1 (C:\\Users\\Ann Lee\\AppData\\x.dll)\n";
+        assert_eq!(log.write(line).unwrap(), line.len());
+        assert_eq!(log.0, b"the title is at 0x1 (C:\\Users\\<you>\\AppData\\x.dll)\n");
+    }
 }

@@ -147,18 +147,17 @@ pub fn set_tick(tick: fn(usize, usize)) {
 }
 
 /// Each call of the PLAYER_PED_ID hook (`image`, the handler's original):
-/// the summary line once a minute, and the mod's own tick.
+/// the mod's own tick.
 pub fn tick(image: usize, original: usize) {
-    static STARTED: OnceLock<std::time::Instant> = OnceLock::new();
-    static NEXT_MS: AtomicU64 = AtomicU64::new(30_000);
-    let now = STARTED.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
-    if now >= NEXT_MS.load(Ordering::Relaxed) {
-        NEXT_MS.store(now + 60_000, Ordering::Relaxed);
-        tracing::info!("addr: {}", summary());
-    }
     if let Some(f) = TICK.get() {
         f(image, original);
     }
+}
+
+/// How many keys were used as offsets, and how many were refused: both 0
+/// while all is well.
+pub fn faults() -> (u64, u64) {
+    (LEGACY_USES.load(Ordering::Relaxed), MISSES.load(Ordering::Relaxed))
 }
 
 /// One line for the log: how many entries were used and how.

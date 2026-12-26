@@ -49,7 +49,10 @@ extern "C" fn player_ped_id(context: *mut Context) {
     // SAFETY: the handler as it was (the detour's trampoline).
     let handler: extern "C" fn(*mut Context) = unsafe { std::mem::transmute(original) };
     handler(context);
-    crate::addr::tick(IMAGE.load(Ordering::Relaxed), original);
+    let _timed = crate::perf::SCRIPT.time();
+    let image = IMAGE.load(Ordering::Relaxed);
+    crate::perf::tick(image);
+    crate::addr::tick(image, original);
 }
 
 /// Detours PLAYER_PED_ID in the title at `image`. Call after `addr::init`.

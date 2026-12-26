@@ -33,7 +33,7 @@ If your stations can't be shown, the message in the game says why. On Studio's *
 - **Report a problem** sends a report to the author, or saves it as a file.
 - **Open log** opens the mod's log, `mods\slopcast\slopcast.log` in VODKA's folder (`%LOCALAPPDATA%\VODKA`). Up to 1.2.0 it was `%APPDATA%\app.skuza.vodka\data\slopcast.log`.
 
-**What a report has in it:** what you write, your email if you give it, the log, the versions of Studio, the mod and VODKA, the names of your other mods, and your stations' names. It has no music and no pictures, and your Windows account's name is taken out of the paths. You can read all of it before you send it, and only the author sees it. To stop spam, the server keeps a scrambled code of your internet address for a day.
+**What a report has in it:** what you write, your email if you give it, the log (it names your processor and graphics cards), the versions of Studio, the mod and VODKA, the names of your other mods, and your stations' names. It has no music and no pictures, and your Windows account's name is taken out of the paths. You can read all of it before you send it, and only the author sees it. To stop spam, the server keeps a scrambled code of your internet address for a day.
 
 ### Without Studio
 
