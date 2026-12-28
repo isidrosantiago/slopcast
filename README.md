@@ -6,7 +6,7 @@ A radio mod: it adds your own stations to the game's in-car station menu. Songs 
 
 Slopcast is a DLL for the mods folder of VODKA, the PC runtime the game runs in. It finds every address it needs in your game exe by signature, so it doesn't depend on one exact build. **Slopcast Studio**, the app that comes with it, installs the mod and makes the stations from your own music.
 
-**Works together with ViceHook and VISE.** From 1.3.0 on, you can use Slopcast with either of them, whichever loads first.
+**Works together with ViceHook and VISE.** From 1.3.0 on, you can use Slopcast with either of them, whichever loads first. The one exception, from 1.5.0 on: a VISE script can't add a radio station of its own while Slopcast has stations in the game.
 
 ## Install
 
