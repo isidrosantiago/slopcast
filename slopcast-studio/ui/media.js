@@ -153,11 +153,52 @@ export async function decode(bytes) {
   return await ctx.decodeAudioData(bytes.slice(0));
 }
 
-/** `audio` as a 16-bit stereo WAV file. */
+/** What goes to the left and the right of each channel past the front two, by
+ *  how many channels there are, in the order the browser gives them. The centre
+ *  goes to both sides and the surrounds to their own, 3 dB down; the bass
+ *  channel (LFE) is left out, as is usual. */
+const H = Math.SQRT1_2;
+const BOTH = [H, H], LEFT = [H, 0], RIGHT = [0, H], NONE = [0, 0];
+const SURROUND = {
+  3: [BOTH],
+  4: [LEFT, RIGHT],
+  5: [BOTH, LEFT, RIGHT],
+  6: [BOTH, NONE, LEFT, RIGHT],
+  7: [BOTH, NONE, [0.5, 0.5], LEFT, RIGHT],
+  8: [BOTH, NONE, LEFT, RIGHT, LEFT, RIGHT],
+};
+
+/** Mixes a surround song down into its own front two channels, turned down as
+ *  a whole when the sum would clip. */
+function toStereo(audio, left, right) {
+  const extra = (SURROUND[audio.numberOfChannels] ?? [])
+    .map(([l, r], i) => ({ l, r, from: audio.getChannelData(i + 2) }))
+    .filter(({ l, r }) => l || r);
+  let peak = 1;
+  for (let i = 0; i < left.length; i++) {
+    let a = left[i], b = right[i];
+    for (const { l, r, from } of extra) {
+      a += l * from[i];
+      b += r * from[i];
+    }
+    left[i] = a;
+    right[i] = b;
+    peak = Math.max(peak, Math.abs(a), Math.abs(b));
+  }
+  if (peak > 1) {
+    for (let i = 0; i < left.length; i++) {
+      left[i] /= peak;
+      right[i] /= peak;
+    }
+  }
+}
+
+/** `audio` as a 16-bit stereo WAV file (a surround song is mixed down in place). */
 export function wav(audio) {
   const frames = audio.length, channels = 2;
   const left = audio.getChannelData(0);
   const right = audio.numberOfChannels > 1 ? audio.getChannelData(1) : left;
+  if (audio.numberOfChannels > 2) toStereo(audio, left, right);
   const data = frames * channels * 2;
   const out = new ArrayBuffer(44 + data);
   const v = new DataView(out);
