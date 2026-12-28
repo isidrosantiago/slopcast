@@ -8,10 +8,14 @@
 //!   slopcast.ini, the `.wav` files directly in that radio folder, with the
 //!   built-in logo drawn for the key of `SLOPCAST_LOGO_SWAP`.
 //!
-//! Each station takes over one of the title's hidden station objects: the
-//! pack's `game.object`, else the next free one of [`SAFE`]. Each gets its
-//! own logo key ([`made_up_key`]; the legacy station keeps its donor's), so
-//! the logo hook draws its texture for it.
+//! Each station has a slot of its own: a station object the title builds for
+//! it (radiochunk.rs, radiometa.rs, docs/CUSTOM-SLOTS.md). Its id is made
+//! from a number: the pack's `game.object`, else the next free one
+//! (`radiopack::free_object`); the legacy station's is in its setting. No
+//! station of the title's own is used: when the title did not build ours,
+//! they are not shown, and the log and F11's message say why ([`check`]).
+//! Each gets its own logo key ([`made_up_key`]; the legacy station keeps its
+//! donor's), so the logo hook draws its texture for it.
 //!
 //! Every title address used comes from the mod's resolver (modaddr.rs,
 //! modsig's `radio` group): if any is missing in the loaded build, the
@@ -34,16 +38,15 @@ use crate::addr::Addr;
 use crate::notice::{Kind, Notice};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_F11, VK_SHIFT};
 
-/// The hidden station objects packs without their own are given.
-pub use radiopack::SAFE_OBJECTS as SAFE;
-
 /// The built-in logo (Slopcast's), 256 x 256 RGBA rows: the legacy
 /// station's, and a pack's without a readable logo.
 static DEFAULT_LOGO: &[u8; 256 * 256 * 4] = include_bytes!("../assets/radio-logo-256.rgba");
 
 /// One of our stations.
 pub struct Station {
-    /// The hidden station object it takes over.
+    /// The number its id is made from (the pack's `game.object`).
+    number: u32,
+    /// The id of its station object in the title.
     pub object: u32,
     pub name: String,
     /// The logo key its name/logo entry carries.
@@ -71,10 +74,10 @@ pub fn stations() -> &'static [Station] {
     STATIONS.get().map_or(&[], Vec::as_slice)
 }
 
-/// The key a pack station's entry carries: "RADI" and its object, a key
+/// The key a pack station's entry carries: "RADI" and its number, a key
 /// none of the title's logos has (theirs are hashes of texture names).
-pub fn made_up_key(object: u32) -> u64 {
-    0x5241_4449_0000_0000 | u64::from(object)
+pub fn made_up_key(number: u32) -> u64 {
+    0x5241_4449_0000_0000 | u64::from(number)
 }
 
 /// Whether `key` is one of ours made up (not a title logo's).
@@ -102,7 +105,7 @@ fn has_packs(dir: &std::path::Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|r| r.filter_map(Result::ok).any(|e| e.path().join(radiopack::FILE).is_file()))
 }
 
-/// There is something to play: the legacy slot is set, or a pack exists
+/// There is something to play: the legacy station is set, or a pack exists
 /// that is not turned off.
 pub fn wanted() -> bool {
     crate::radioslot::wanted().is_some() || radiopack::load_all(&radio_dir()).iter().any(|p| p.station.as_ref().map_or(true, |s| s.enabled))
@@ -143,20 +146,47 @@ fn missing(image: usize) -> Vec<&'static str> {
     ADDRESSES.iter().filter(|&&(_, a)| image + a == 0).map(|&(name, _)| name).collect()
 }
 
-/// Starts the stations on a thread of their own: it reads them, waits for
-/// the world, then installs the hooks and watches F11. `dir` is where logs go.
+/// Reads the stations. Before the title is there: their slots must be with
+/// it before it builds its stations, which it does once.
+pub fn read() {
+    let _ = STATIONS.set(read_stations(&radio_dir()));
+}
+
+/// The stations' numbers, in menu order: what their slots are made from.
+pub fn numbers() -> Vec<u32> {
+    stations().iter().map(|s| s.number).collect()
+}
+
+/// Says in the log which of our stations the title built (`there`: the ids
+/// of its stations), and why not the others.
+fn check(image: usize) {
+    let there = crate::radioslot::station_ids(image).unwrap_or_else(|e| {
+        tracing::warn!("radio: the title's stations cannot be read: {e}");
+        Vec::new()
+    });
+    let (own, not): (Vec<_>, Vec<_>) = stations().iter().partition(|s| there.contains(&s.object));
+    if !own.is_empty() {
+        tracing::info!("radio: {} station(s) in slots of their own", own.len());
+    }
+    if !not.is_empty() {
+        let names: Vec<String> = not.iter().map(|s| format!("{:?} ({:08x})", s.name, s.object)).collect();
+        tracing::warn!("radio: not in the game: {}: {}", names.join(", "), crate::radiometa::why_missing());
+    }
+}
+
+/// Starts the stations on a thread of their own: it waits for the world,
+/// checks their slots, then installs the hooks and watches F11. `dir` is
+/// where logs go.
 pub fn start(image: usize, dir: &Path) {
     let dir = dir.to_path_buf();
     let _ = std::thread::Builder::new().name("slopcast radio".into()).spawn(move || run(image, dir));
 }
 
 fn run(image: usize, dir: PathBuf) {
-    let list = read_stations(&radio_dir());
-    if list.is_empty() {
+    if stations().is_empty() {
         tracing::warn!("radio: no station to play (see the lines above); off");
         return;
     }
-    let _ = STATIONS.set(list);
     while crate::world::world_began_at().is_none() {
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -165,6 +195,7 @@ fn run(image: usize, dir: PathBuf) {
         tracing::warn!("radio: off: not found in this build: {}", missing.join(", "));
         return;
     }
+    check(image);
     READY.store(true, Ordering::Release);
     tracing::info!("radio: {} station(s); F11 shows or hides them", stations().len());
     if crate::radiologohook::wanted() {
@@ -184,10 +215,10 @@ fn run(image: usize, dir: PathBuf) {
     keys();
 }
 
-/// The legacy station (if set) and every readable pack, each with its object.
+/// The legacy station (if set) and every readable pack, each with its number.
 fn read_stations(radio: &Path) -> Vec<Station> {
     let mut out: Vec<Station> = Vec::new();
-    if let Some((object, _)) = crate::radioslot::wanted() {
+    if let Some((number, _)) = crate::radioslot::wanted() {
         let tracks: Vec<TrackInfo> = crate::radioplay::wav_files(radio)
             .into_iter()
             .map(|path| {
@@ -198,10 +229,10 @@ fn read_stations(radio: &Path) -> Vec<Station> {
         let donor = std::env::var("SLOPCAST_LOGO_SWAP").ok().as_deref().and_then(crate::radiologohook::parse_swap).map(|(from, _)| from);
         let volume = std::env::var("SLOPCAST_PLAY_VOLUME").ok().and_then(|v| v.parse().ok()).unwrap_or(0.8f32).clamp(0.0, 2.0);
         if tracks.is_empty() {
-            tracing::warn!("radio: the legacy station {object:#010x} has no .wav files in {}; left out", radio.display());
+            tracing::warn!("radio: the legacy station {number:#010x} has no .wav files in {}; left out", radio.display());
         } else {
-            tracing::info!("radio: legacy station {object:#010x}: {} tracks from {}", tracks.len(), radio.display());
-            out.push(Station { object, name: "Radio".into(), key: donor.unwrap_or_else(|| made_up_key(object)), logo: DEFAULT_LOGO.to_vec(), volume, tracks });
+            tracing::info!("radio: legacy station {number:#010x}: {} tracks from {}", tracks.len(), radio.display());
+            out.push(Station { number, object: crate::radiochunk::station_id(number), name: "Radio".into(), key: donor.unwrap_or_else(|| made_up_key(number)), logo: DEFAULT_LOGO.to_vec(), volume, tracks });
         }
     }
     let mut packs: Vec<(String, std::path::PathBuf, radiopack::Station)> = Vec::new();
@@ -212,38 +243,38 @@ fn read_stations(radio: &Path) -> Vec<Station> {
             Err(problems) => tracing::warn!("radio: pack {folder:?} left out: {}", problems.join("; ")),
         }
     }
-    // Objects: first the packs that name theirs (so a pack without one
-    // cannot take it), then the rest get the next free safe one.
-    let mut objects: Vec<Option<u32>> = vec![None; packs.len()];
-    let mut taken: Vec<u32> = out.iter().map(|s| s.object).collect();
+    // Numbers: first the packs that name theirs (so a pack without one
+    // cannot take it), then the rest get the next free one.
+    let mut numbers: Vec<Option<u32>> = vec![None; packs.len()];
+    let mut taken: Vec<u32> = out.iter().map(|s| s.number).collect();
     for (i, (folder, _, station)) in packs.iter().enumerate() {
         if let Some(o) = station.object() {
             if taken.contains(&o) {
-                tracing::warn!("radio: pack {folder:?} asks for object {o:08x}, which another station has; left out");
-                objects[i] = Some(0);
+                tracing::warn!("radio: pack {folder:?} has number {o:08x}, which another station has; left out");
+                numbers[i] = Some(0);
             } else {
                 taken.push(o);
-                objects[i] = Some(o);
+                numbers[i] = Some(o);
             }
         }
     }
     for (i, (folder, _, _)) in packs.iter().enumerate() {
-        if objects[i].is_none() {
-            objects[i] = Some(radiopack::free_object(&taken).unwrap_or(0));
-            match objects[i] {
-                Some(0) => tracing::warn!("radio: pack {folder:?} left out: all {} safe station objects are taken", SAFE.len()),
+        if numbers[i].is_none() {
+            numbers[i] = Some(radiopack::free_object(&taken).unwrap_or(0));
+            match numbers[i] {
+                Some(0) => tracing::warn!("radio: pack {folder:?} left out: all {} station numbers are taken", radiopack::SAFE_OBJECTS.len()),
                 Some(o) => taken.push(o),
                 None => {}
             }
         }
     }
-    for ((folder, dir, station), object) in packs.into_iter().zip(objects) {
-        let object = object.unwrap_or(0);
-        if object == 0 {
+    for ((folder, dir, station), number) in packs.into_iter().zip(numbers) {
+        let number = number.unwrap_or(0);
+        if number == 0 {
             continue;
         }
-        // Off in Studio: left out, but its object stays taken above so no
-        // other pack moves onto it while it is off.
+        // Off in Studio: left out, but its number stays taken above so no
+        // other pack gets it while it is off.
         if !station.enabled {
             tracing::info!("radio: pack {folder:?} is turned off; left out");
             continue;
@@ -266,8 +297,9 @@ fn read_stations(radio: &Path) -> Vec<Station> {
                 Some(TrackInfo { path: radiopack::path_of(&dir, &t.file)?, title: t.shown_title().to_owned(), artist: t.artist.trim().to_owned(), lufs: t.lufs })
             })
             .collect();
-        tracing::info!("radio: pack {folder:?}: {:?}, {} tracks, object {object:08x}", station.name, tracks.len());
-        out.push(Station { object, name: station.name.trim().to_owned(), key: made_up_key(object), logo, volume: station.volume, tracks });
+        let object = crate::radiochunk::station_id(number);
+        tracing::info!("radio: pack {folder:?}: {:?}, {} tracks, number {number:08x}, station {object:08x}", station.name, tracks.len());
+        out.push(Station { number, object, name: station.name.trim().to_owned(), key: made_up_key(number), logo, volume: station.volume, tracks });
     }
     out
 }
@@ -361,7 +393,28 @@ mod tests {
     }
 
     #[test]
-    fn safe_objects_are_distinct_and_keys_differ_from_them() {
+    fn a_pack_s_station_has_the_id_of_its_number() {
+        let dir = std::env::temp_dir().join(format!("slopcast-slots-{}", std::process::id()));
+        for (folder, game) in [("a", r#","game":{"object":"ae41bfee"}"#), ("b", ""), ("c", r#","enabled":false,"game":{"object":"8d7f685c"}"#)] {
+            let pack = dir.join(folder);
+            std::fs::create_dir_all(&pack).unwrap();
+            std::fs::write(pack.join("one.wav"), b"").unwrap();
+            let json = format!(r#"{{"format":1,"name":"{folder}","tracks":[{{"file":"one.wav","title":"One"}}]{game}}}"#);
+            std::fs::write(pack.join(radiopack::FILE), json).unwrap();
+        }
+        let list = read_stations(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let got: Vec<_> = list.iter().map(|s| (s.name.as_str(), s.number, s.object)).collect();
+        let free = radiopack::free_object(&[0xae41_bfee, 0x8d7f_685c]).unwrap();
+        let id = crate::radiochunk::station_id;
+        assert_eq!(got, [("a", 0xae41_bfee, id(0xae41_bfee)), ("b", free, id(free))]);
+        // None of the title's own stations, which these numbers once named.
+        assert!(list.iter().all(|s| !radiopack::SAFE_OBJECTS.contains(&s.object)));
+    }
+
+    #[test]
+    fn numbers_are_distinct_and_keys_differ_from_them() {
+        use radiopack::SAFE_OBJECTS as SAFE;
         let mut s = SAFE.to_vec();
         s.sort_unstable();
         s.dedup();

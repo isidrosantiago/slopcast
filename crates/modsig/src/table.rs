@@ -224,4 +224,37 @@ pub static ENTRIES: &[Entry] = &[
         Sig { scope: Scope::Code, pattern: "56 57 48 83 EC 28 89 D7 48 8D 54 24 ?? 44 89 C6 C7 02 21 BB 17 2E", pick: Pick::At(0) },
         Sig { scope: Scope::Code, pattern: "89 F2 41 89 F0 48 83 C4 30 5B 5F 5E E9 ?? ?? ?? ??", pick: Pick::Rel { disp: 13, end: 17 } },
     ]),
+    // New station slots (apps\slopcast radiometa.rs, RADIO-FEATURES.md
+    // "The metadata loader"): the station build and its done flag, the
+    // audio metadata managers, the chunk load and the two calls after it,
+    // and the memory device's file name. Not core: a miss leaves
+    // our stations out of the game, and nothing else. Signatures from the exe of build 1794606036.
+    func("STATIONS_BUILD", 0x1dff060, "slots", &[
+        Sig { scope: Scope::Code, pattern: "41 57 41 56 56 57 53 48 81 EC E0 00 00 00 48 8B 3D ?? ?? ?? ?? 48 8D 9C 24 ?? ?? ?? ?? 48 89 CE 31 D2 45 31 C0 45 31 F6 48 89 D9 E8 ?? ?? ?? ?? C5 F8 57 C0 48 B8 84 02 00 00 FF FF FF FF", pick: Pick::At(0) },
+        Sig { scope: Scope::Code, pattern: "48 83 EC 38 48 89 CE E8 ?? ?? ?? ?? B9 02 00 00 00", pick: Pick::Rel { disp: 8, end: 12 } },
+    ]),
+    global("STATIONS_BUILT", 0x75918a0, "slots", &[
+        Sig { scope: Scope::Code, pattern: "C6 05 ?? ?? ?? ?? 00 C6 05 ?? ?? ?? ?? 00 48 89 05 ?? ?? ?? ?? 48 83 EC 20", pick: Pick::Rel { disp: 2, end: 7 } },
+        Sig { scope: Scope::Code, pattern: "80 3D ?? ?? ?? ?? 00 48 89 05 ?? ?? ?? ?? 0F 85 ?? ?? ?? ?? 48 83 EC 20", pick: Pick::Rel { disp: 2, end: 7 } },
+    ]),
+    func("META_MANAGER", 0x4ddb100, "slots", &[
+        Sig { scope: Scope::Code, pattern: "E8 ?? ?? ?? ?? 83 B8 CC 00 00 00 00 74 ?? B9 04 00 00 00", pick: Pick::Rel { disp: 1, end: 5 } },
+        Sig { scope: Scope::Code, pattern: "B9 04 00 00 00 E8 ?? ?? ?? ?? 49 8B 55 08 48 89 C1", pick: Pick::Rel { disp: 6, end: 10 } },
+    ]),
+    func("META_LOAD_CHUNK", 0x1bd3030, "slots", &[
+        Sig { scope: Scope::Code, pattern: "41 57 41 56 41 54 56 57 55 53 48 81 EC 60 02 00 00 40 8A AC 24 ?? ?? ?? ??", pick: Pick::At(0) },
+        Sig { scope: Scope::Code, pattern: "4D 89 E8 45 31 C9 C6 44 24 ?? 00 E8 ?? ?? ?? ?? 84 C0", pick: Pick::Rel { disp: 12, end: 16 } },
+    ]),
+    func("META_CHUNK_FIXUP", 0x1947630, "slots", &[
+        Sig { scope: Scope::Code, pattern: "56 48 83 EC 20 48 89 CE E8 ?? ?? ?? ?? 83 F8 FF 74 ?? 89 C0", pick: Pick::At(0) },
+        Sig { scope: Scope::Code, pattern: "80 7E 0F 00 48 0F 48 D6 E8 ?? ?? ?? ?? 48 8B 16", pick: Pick::Rel { disp: 9, end: 13 } },
+    ]),
+    func("META_CHUNK_NOTIFY", 0x19804c0, "slots", &[
+        Sig { scope: Scope::Code, pattern: "56 57 48 83 EC 28 48 89 D6 89 CF E8 ?? ?? ?? ?? 48 89 C1 48 89 F2 E8 ?? ?? ?? ?? 89 F9 89 C2 41 B0 01", pick: Pick::At(0) },
+        Sig { scope: Scope::Code, pattern: "48 0F 48 D6 E8 ?? ?? ?? ?? 48 83 C6 28 48 83 C7 D8", pick: Pick::Rel { disp: 5, end: 9 } },
+    ]),
+    func("MEMORY_FILE_NAME", 0x14e7eb0, "slots", &[
+        Sig { scope: Scope::Code, pattern: "41 57 41 56 56 57 55 53 48 83 EC 38 4C 8B BC 24 ?? ?? ?? ?? 40 8A AC 24 ?? ?? ?? ?? 4C 89 CF", pick: Pick::At(0) },
+        Sig { scope: Scope::Code, pattern: "4C 89 F1 48 89 44 24 ?? E8 ?? ?? ?? ?? E8 ?? ?? ?? ?? 4C 8D 05 ?? ?? ?? ??", pick: Pick::Rel { disp: 9, end: 13 } },
+    ]),
 ];

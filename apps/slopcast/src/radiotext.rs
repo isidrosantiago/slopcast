@@ -6,8 +6,8 @@
 //! text through its loaded text files):
 //!
 //! * the name: the label in the station's name/logo entry, which for our
-//!   stations is the hidden object's id; those ids have no text in the
-//!   game, so ours is given for them;
+//!   stations is their id too; those ids have no text in the game, so
+//!   ours is given for them;
 //! * the song: natives 0x2698153dbc2b0b9a (title) and 0x4561e0ba4d1ce9ca
 //!   (artist) return labels for the car's current song. Detoured: when the
 //!   car asking is the one our station plays on, they return a label of our

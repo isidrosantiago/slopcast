@@ -1,6 +1,7 @@
 //! Our stations' places in the station menu (started by radio.rs): each of
-//! our stations is one of the title's hidden station objects, shown in the
-//! menu with its own name/logo entry. F11 shows or hides them all at once.
+//! our stations is a station object the title built for us, hidden
+//! (radiometa.rs), shown in the menu with its own name/logo entry. F11 shows
+//! or hides them all at once.
 //!
 //! What the runs of 2026-12-16 found (radioprobe.rs, radioargs.rs,
 //! radiowatch.rs and reads of the running title):
@@ -127,8 +128,9 @@ fn auto_wanted() -> bool {
     *ON.get_or_init(|| std::env::var("SLOPCAST_SLOT_AUTO").as_deref() == Ok("1"))
 }
 
-/// The legacy station: `SLOPCAST_SLOT=<object>,<from>` (`from` is
-/// no longer used: the logo key comes from `SLOPCAST_LOGO_SWAP`).
+/// The legacy station: `SLOPCAST_SLOT=<number>,<from>`. Its id is made from
+/// the number, as a pack's from its `game.object`; `from` is no longer used
+/// (the logo key comes from `SLOPCAST_LOGO_SWAP`).
 pub fn wanted() -> Option<(u32, u32)> {
     let v = std::env::var("SLOPCAST_SLOT").ok()?;
     let (a, b) = v.split_once(',')?;
@@ -302,30 +304,19 @@ pub fn toggle(image: usize) -> String {
 /// Before the reason in a failed switch's line (the panel shows the reason).
 pub const NOT_ON: &str = "not switched on: ";
 
-/// Shows `stations` (object, logo key). Also returns why any was left out.
-fn on(image: usize, stations: &[(u32, u64)]) -> Result<(Applied, Vec<String>), String> {
-    if stations.is_empty() {
-        return Err("no stations".into());
-    }
+/// The radio owner, if it is what we know.
+fn owner(image: usize) -> Result<usize, String> {
     let owner = u64_at(image + OWNER_GLOBAL).ok_or("the owner global cannot be read")? as usize;
     let size = crate::radiotable::image_size(image);
     let vtable = u64_at(owner).ok_or("the owner cannot be read")? as usize;
     if vtable < image || vtable >= image + size {
         return Err(format!("the owner at {owner:#x} does not start with a pointer into the title ({vtable:#x})"));
     }
-    // The name and logo array.
-    let old_array = u64_at(owner + 8).ok_or("the array header cannot be read")? as usize;
-    let old_counts = u32_at(owner + 0x10).ok_or("the array header cannot be read")?;
-    let (count, capacity) = ((old_counts & 0xffff) as usize, (old_counts >> 16) as usize);
-    if count == 0 || count > capacity || count > 200 {
-        return Err(format!("the array's count {count} and capacity {capacity} are not as expected"));
-    }
-    let mut entries = vec![0u8; count * ENTRY];
-    for (i, chunk) in entries.chunks_exact_mut(ENTRY).enumerate() {
-        chunk.copy_from_slice(&read::<ENTRY>(old_array + i * ENTRY).ok_or("the array cannot be read")?);
-    }
-    let id_of = |e: &[u8]| u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
-    // The stations' records, through the owner's objects.
+    Ok(owner)
+}
+
+/// The stations' records by id, through the owner's objects.
+fn records(owner: usize) -> Result<std::collections::HashMap<u32, usize>, String> {
     let objects = u32_at(owner + 0x840).ok_or("the station count cannot be read")? as usize;
     if objects == 0 || objects > 256 {
         return Err(format!("the owner holds {objects} stations: not as expected"));
@@ -338,12 +329,42 @@ fn on(image: usize, stations: &[(u32, u64)]) -> Result<(Applied, Vec<String>), S
             records.insert(id, rec);
         }
     }
+    Ok(records)
+}
+
+/// The ids of the title's stations, hidden ones too.
+pub fn station_ids(image: usize) -> Result<Vec<u32>, String> {
+    Ok(records(owner(image)?)?.into_keys().collect())
+}
+
+/// Shows `stations` (object, logo key). Also returns why any was left out.
+fn on(image: usize, stations: &[(u32, u64)]) -> Result<(Applied, Vec<String>), String> {
+    if stations.is_empty() {
+        return Err("no stations".into());
+    }
+    let owner = owner(image)?;
+    // The name and logo array.
+    let old_array = u64_at(owner + 8).ok_or("the array header cannot be read")? as usize;
+    let old_counts = u32_at(owner + 0x10).ok_or("the array header cannot be read")?;
+    let (count, capacity) = ((old_counts & 0xffff) as usize, (old_counts >> 16) as usize);
+    if count == 0 || count > capacity || count > 200 {
+        return Err(format!("the array's count {count} and capacity {capacity} are not as expected"));
+    }
+    let mut entries = vec![0u8; count * ENTRY];
+    for (i, chunk) in entries.chunks_exact_mut(ENTRY).enumerate() {
+        chunk.copy_from_slice(&read::<ENTRY>(old_array + i * ENTRY).ok_or("the array cannot be read")?);
+    }
+    let id_of = |e: &[u8]| u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+    let records = records(owner)?;
+    if !stations.iter().any(|(s, _)| records.contains_key(s)) {
+        return Err(format!("your stations are not in the game: {}", crate::radiometa::why_missing()));
+    }
     let mut left_out = Vec::new();
     let mut shown: Vec<(u32, usize, u8)> = Vec::new();
     let mut cleared = CLEARED.lock().unwrap_or_else(|e| e.into_inner());
     for &(station, key) in stations {
         let Some(&record) = records.get(&station) else {
-            left_out.push(format!("{station:08x} is not one of the owner's stations"));
+            left_out.push(format!("{station:08x} is not in the game"));
             continue;
         };
         let Some([flags]) = read::<1>(record + 1) else {
