@@ -143,11 +143,13 @@ fn run(dir: &Path) {
     tracing::info!("slopcast {}: loaded", env!("CARGO_PKG_VERSION"));
     // On its own thread: it reads files, and the title does not wait.
     let _ = std::thread::Builder::new().name("slopcast about".into()).spawn(|| tracing::info!("pc: {}", crate::about::pc()));
-    if !crate::radio::wanted() && !crate::radioprobe::wanted() && !crate::radiowheel::wanted() {
-        tracing::info!("slopcast: off: no station pack in radio\\ and no SLOPCAST_SLOT, SLOPCAST_PROBE or SLOPCAST_WHEEL");
+    if !crate::radio::wanted() && !crate::radioprobe::wanted() && !crate::radiowheel::wanted() && !crate::radiometa::wanted() {
+        tracing::info!("slopcast: off: no station pack in radio\\ and no SLOPCAST_SLOT, SLOPCAST_PROBE, SLOPCAST_WHEEL or SLOPCAST_META");
         return;
     }
     let started = Instant::now();
+    // While the title is not there yet: their slots must be ready for it.
+    crate::radio::read();
     let base = loop {
         if let Some(b) = crate::title::find() {
             break b;
@@ -165,7 +167,9 @@ fn run(dir: &Path) {
         tracing::warn!("slopcast: off: {e}");
         return;
     }
-    // First: the menu's layout is read once, early in the session.
+    // First: the station build it detours runs once, early in the session.
+    crate::radiometa::start(base, &crate::radio::numbers());
+    // Next: the menu's layout is read once, early in the session.
     crate::radiowheel::start(base);
     // Shift+F11 is the probe's own while that is on.
     if !crate::radioprobe::wanted() {

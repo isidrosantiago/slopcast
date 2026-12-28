@@ -27,7 +27,7 @@
 //! ```
 //!
 //! A station turned off in the creator app has `"enabled": false`: the mod
-//! leaves it out of the game, but it keeps its folder and its object.
+//! leaves it out of the game, but it keeps its folder and its number.
 //!
 //! `lufs` is the track's loudness as the creator app measured it when it
 //! saved the pack ([`loudness`]); the mod brings each song to the game's
@@ -54,10 +54,11 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// The game's hidden station objects a pack may take over: no use of them
-/// was found in the game's loaded data (apps\slopcast\RADIO.md run 19:
-/// flags 0x10, the same record shape as 5a9bf03c, no reference outside
-/// the general tables), in the order they are handed out.
+/// The numbers given to packs (`game.object`), in the order they are handed
+/// out. The mod makes a station's id in the game from its number, so a pack
+/// keeps its number for good: saves name that id. (Up to 1.4.2 each was a
+/// hidden station of the game's that the pack took over, hence the values
+/// and the names; the mod no longer touches those.)
 pub const SAFE_OBJECTS: [u32; 54] = [
     0x1f51_2c01, 0x8d7f_685c, 0xae41_bfee, 0x29fa_37df, 0x6dea_7657, 0x6df0_5132, 0x205d_9826, 0xd96e_28f5, 0xde61_7bde, 0x231e_e310,
     0xea9e_fcc7, 0x7677_d756, 0x1439_7dfa, 0x7ab7_2b91, 0xc74b_75f4, 0x3844_b720, 0x83d7_b97a, 0x8fb1_ebd3, 0xf990_f970, 0x1330_2f6d,
@@ -164,8 +165,8 @@ pub enum Kind {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Game {
-    /// The hidden station object to take over, 8 hex digits; none: the mod
-    /// picks one from its list of safe ones.
+    /// The number its station id is made from, 8 hex digits; none: the mod
+    /// picks a free one of [`SAFE_OBJECTS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub object: Option<String>,
 }
@@ -260,7 +261,7 @@ impl Station {
         p
     }
 
-    /// The hidden station object asked for, if any.
+    /// The pack's number, if it has one.
     pub fn object(&self) -> Option<u32> {
         self.game.object.as_deref().and_then(object_id)
     }

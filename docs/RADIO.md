@@ -12,7 +12,7 @@ The working build adds a 23rd station to the in-car station menu:
 - Its songs (the player's own WAV files) play through the game's own audio engine, as a live broadcast: the game's volume sliders, muffling outside the car, ducking and pause apply as to any station.
 - The station menu shows its own logo, name, and the current song's title and artist.
 
-It starts from `radio.rs` whenever `SLOPCAST_SLOT` is set. The research probe (`SLOPCAST_PROBE=1`) is optional and only for research (run 17). See [What is left to do](#what-is-left-to-do).
+It starts from `radio.rs` whenever a station pack exists or `SLOPCAST_SLOT` is set. Since 2026-12-27 each of our stations is a station object of its own, which the game builds from metadata the mod hands it ([CUSTOM-SLOTS.md](CUSTOM-SLOTS.md)); no hidden station of the game's is used. What this file says about taking over hidden objects is how it worked up to 1.4.2. The research probe (`SLOPCAST_PROBE=1`) is optional and only for research (run 17). See [What is left to do](#what-is-left-to-do).
 
 The code is this repository (`main`).
 
@@ -82,7 +82,7 @@ SLOPCAST_LOGO_IMAGE=1
 
 What each line does:
 
-- **`SLOT`** unhides the hidden station object `5a9bf03c` and gives it a name/logo entry. The entry borrows **`fd094486`**'s logo key, which is Thrillbilly Mud Club's, a logo nobody else draws.
+- **`SLOT`** adds a station whose id is made from the number `5a9bf03c` (up to 1.4.2 it unhid the game's hidden station of that id) and gives it a name/logo entry. The entry borrows **`fd094486`**'s logo key, which is Thrillbilly Mud Club's, a logo nobody else draws.
 - **`SLOT_AUTO`** switches the slot on 15 s after the world loads, and keeps it on.
 - **`PLAY`** plays the `.wav` files directly in the radio folder while that station is current, and mutes the game's Media volume meanwhile.
 - **`LOGO_HOOK`, `LOGO_SWAP` and `LOGO_IMAGE`**:
@@ -229,6 +229,8 @@ Many hidden objects are probably scripted, interior or mission music sources tha
 
 ### Which hidden objects are safe to take over (run 19)
 
+History: none is taken over any more. The 54 ids found here live on as the numbers packs carry in `game.object`.
+
 Read-only scans of the running game (scripts in `apps/slopcast/tools/radio/`, run in this order: `stations.py` → `allrefs.py` → `classify.py` → `tables.py`):
 
 - **Names:** hashing every string in the title's image and memory (joaat, as is and lower-case) named none of the 141 ids (`names.py`). The ids are not hashes of any string the game keeps.
@@ -299,7 +301,7 @@ All 24 logos are **256x256, 1 level, BC1 (format 71) or BC7 (format 98)**, in mi
 
 Under the logo the menu shows three lines: the station name, then the current song's title and artist. All three are **text labels** (32-bit hashes turned into text through the game's loaded text files). Full analysis in [RADIO-FEATURES.md](RADIO-FEATURES.md).
 
-- **Name:** the label in the station's name/logo entry (word 1), which for base stations is the station id. Our entries carry the hidden object's id, which has no text, so ours showed no name.
+- **Name:** the label in the station's name/logo entry (word 1), which for base stations is the station id. Our entries carry our station's id, which has no text, so ours showed no name.
 - **Song:** natives `0x2698153dbc2b0b9a` (title, `t+0x4bf3a10`) and `0x4561e0ba4d1ce9ca` (artist, `t+0x4bf39b0`) return `atStringHash("<text id>S")` / `"…A"` for the **car's current song** (the text id comes from a `{start_ms, text_id}` timeline on the playing track). Our stations showed the hidden object's own muted songs ("Kuku-Cha Ku-Cha").
 - **Label to text:** label strings are read through `t+0x15047c0`; before showing a song label the menu checks it exists (native `0x8ba6c1b45c849525`) through **`t+0x375d280`** (`text(&hint, hash, flag)`, a direct lookup, no label string). Run 23: our song labels were handed out 216 times and never read, because that check failed.
 - **The mod (radiotext.rs):** three detours, no game memory written:
@@ -349,7 +351,7 @@ All of this runs on a script thread (`dll_tick`):
 
 ## The modules
 
-All are in `apps/slopcast/src/` and declared in `lib.rs`. The station's parts start from `radio.rs` (started by `front.rs` when `SLOPCAST_SLOT` is set); the research modules start from `radioprobe.rs` `run()` (with `SLOPCAST_PROBE=1`). `radioslot` and `radiologohook` also run on `front.rs` `dll_tick`, once `radio.rs` has found every address.
+All are in `apps/slopcast/src/` and declared in `lib.rs`. The station's parts start from `radio.rs` (started by `front.rs` when there is a station to play); the research modules start from `radioprobe.rs` `run()` (with `SLOPCAST_PROBE=1`). `radioslot` and `radiologohook` also run on `front.rs` `dll_tick`, once `radio.rs` has found every address.
 
 **Addresses.** Every title address the station uses is a `crate::addr::Addr` key (its RVA in build `0x6af783d4`), resolved through the `radio` group of `crates/modsig/src/table.rs`: 11 signatures made with `examples/sigmake.rs` plus the current-station native by id. If any is missing, `radio.rs` logs `radio: off: not found in this build: …` and nothing runs. Struct offsets (owner `+0x40`, `+0x840`, record `+1`, texture `+0x38`, …) are still this build's; signatures move functions and globals, not layouts.
 
@@ -357,11 +359,13 @@ All are in `apps/slopcast/src/` and declared in `lib.rs`. The station's parts st
 |---|---|---|
 | **`radio.rs`** | **The station's start.** Checks every radio address resolved, waits for the world, installs the logo hook and the player, and watches F11 (slot on/off, with a message for every switch, F11's or auto's: `notice.rs`). | **Working** (run 17) |
 | `radioprobe.rs` | Detours the title's LOCK (`title+0x4b40`, taken by every native handler for COMMAND_LOCK `title+0xaad44e0`) to count native calls per handler. Names handlers by id via the modsig scan. F11 runs: automatic key-press runs (hold Left + Q/Tab/Shift), or toggles the slot. Writes `radio-probe.log` / `.counts`. Starts the research modules. | Research tool, optional. Heavy: it hooks every native call. |
+| **`radiometa.rs`** | **Our stations' own slots** (CUSTOM-SLOTS.md). Detours the station build (`t+0x1dff060`). At its entry it loads the music chunk for our packs from memory through the title's own metadata loader, then logs the station count and which stations are the chunk's after the build. When it fails, there are no stations of ours, and `why_missing` gives the reason for the log and the message. See RADIO-FEATURES.md "The metadata loader". | **Working** (live tests A and B) |
+| `radiochunk.rs` | Builds the music chunk for our stations (`build(objects)`), for `radiometa.rs` to load; no game access. Tested against `metawriter.py slots`. | **Working** (live tests A and B) |
 | `radioargs.rs` | Detours chosen natives by id (`SLOPCAST_ARGS_IDS` or a built-in list). Logs args, results, pointed-at bytes and text to `radio-args.log`. Dedupes calls by fingerprint, including what the pointer arguments point to. Writes MARK lines. | Research tool |
 | `radiotable.rs` | Memory search for the station ids. Finds the station list (count + sorted (id, ref) pairs) and the menu table, and follows refs and pointers. Writes `radio-table.log`. Also shares the memory helpers (`regions`, `read_into`, `read_u32`, `place`, `image_size`, `CHUNK`). | Research tool |
 | `radiowatch.rs` | Hardware data watchpoints (debug registers on every thread, plus a vectored exception handler). Watches the station array (from the table search) or any owner offsets (`SLOPCAST_WATCH_AT`). Writes code addresses and stacks to `radio-watch.log`. | Research tool, worked well |
 | `radiologo.rs` | First logo-texture search (sorted key runs). It found nothing; superseded by the subagent's findings. | Obsolete |
-| **`radioslot.rs`** | **The new menu slot.** Unhides a hidden station (clears 0x10) and grows the name/logo array by one entry (the title's allocator, a pointer swap, then count\|capacity in one write) with a borrowed logo key. F11 toggles. `SLOT_AUTO` switches it on 15 s after the world loads and puts it back if a reload resets it. | **Working** |
+| **`radioslot.rs`** | **Our stations in the menu.** Shows the stations the game built for us (made hidden; clears 0x10) and grows the name/logo array by one entry each (the title's allocator, a pointer swap, then count\|capacity in one write) with our logo key. F11 toggles. `SLOT_AUTO` switches it on 15 s after the world loads and puts it back if a reload resets it. | **Working** |
 | **`radioplay.rs`** | **Bookkeeping.** Playlists (WAV, any rate), the live broadcast position, and a hook on the current-station native (which station is current, which car is ours). The separate WASAPI player and the Media muting of runs 13-25 were removed (2026-12-17). | **Working** |
 | **`radioengine.rs`** | **The audio, in the game's engine.** A hook on the Opus decoder's output step (`t+0x4e64b10`) writes our songs into our stations' decoders only (found each tick: station → track → sound → channel sounds → pcm source → decoder); a feeder thread keeps a two-second ring at 48 kHz, reading each song a quarter second at a time (`radiopack::wav::Reader`) at the level its pack's `lufs` asks for; the song being heard is tracked for the menu text. See [How the engine plays a station](#how-the-engine-plays-a-station). | **Working** (runs 26-33) |
 | **`radiologohook.rs`** | **The logo.** Detours `image_from_key`, swaps keys (`LOGO_SWAP`), and with `LOGO_IMAGE` makes our texture once and draws it for the donor key. Counts calls per key into `radio-logo-calls.log` only with the probe on. | **Working** |
@@ -371,7 +375,7 @@ All are in `apps/slopcast/src/` and declared in `lib.rs`. The station's parts st
 - **Which station is streamed:** the one in the player's car, as the game's current-station native names it (`radioplay::ours_on`). Our stations are menu stations, so traffic plays them too; streaming the first one found let a passing car's station win, and the player's went silent for about 10 s at a time (fixed 2026-12-18). With no recent answer from the native, the first station found is used.
 - **One packet per mix pass:** when two of the station's decoders run in the same 20 ms step (a car nearby on the same station), both get the same packet. Each taking its own ran the song at twice its speed. Calls within 18 ms of the last read count as the same step.
 - **Brief gaps:** while the game swaps a station's sounds, the walk can find no decoder for about 80 ms. The decoder fed before keeps getting our audio while it still runs the same stream and the game still names the station as on; after 1.5 s with no decoder the station is dropped and tuned in again.
-- **The game's own track changes** (every 3-4 minutes, as the hidden station's songs end): the game crossfades into its next track for about a second, and that track's decoders get silence, so our song dips briefly there and goes on, with nothing skipped. Feeding the incoming track as well was tried twice and dropped (see [Ruled out and dead ends](#ruled-out-and-dead-ends)).
+- **The game's own track changes** (about every two hours: our stations play a 120-minute track of the game's underneath; up to 1.4.2 every 3-4 minutes, as the hidden station's songs ended): the game crossfades into its next track for about a second, and that track's decoders get silence, so our song dips briefly there and goes on, with nothing skipped. Feeding the incoming track as well was tried twice and dropped (see [Ruled out and dead ends](#ruled-out-and-dead-ends)).
 - **Opening a song:** a header read and one quarter second, about 1-2 ms; the next song is opened on its own thread before the current one ends. (Reading and measuring a whole WAV took about 490 ms, which cut the audio for up to 4 s.)
 - **Loudness:** Slopcast Studio measures each song (`radiopack::loudness`, ITU-R BS.1770) when a station is saved and writes `lufs`; for an older pack without it the mod measures the song itself, once, on a background thread.
 
@@ -443,7 +447,7 @@ tracks\01.wav    the audio, as the json lists it (the app converts MP3/OGG/FLAC/
 - **What the game shows:** the logo in the station menu, and the name plus each track's `artist` and `title` on the mod's now-playing panel. Only fields with a use are in the format (description, genre, album and year were dropped, 2026-12-16). In the creator app the user edits only the name, the logo, shuffle, and each song's title and artist (prefilled from the file's tags); `volume`, `lufs` (each song's loudness, measured when the station is saved; the mod brings every song to the game's level with it), `seconds`, `kind` and `game.object` are filled in or left out automatically. (A per-track `gain_db` existed until 2026-12-18; it stacked on the mod's own loudness match and was dropped. Old packs that still have it load fine, and the value is ignored.)
 - `order`: `in_order` or `shuffle`. A shuffle is fixed (seeded by the name), so the live broadcast stays where the clock says.
 - `kind`: `song`, `ident`, `advert` or `dj`. Everything plays in list order for now; the kinds are for interleaving rules later.
-- `game.object`: the hidden station object to take over. Leave it out and the mod picks one from its safe list.
+- `game.object`: the number the station's id in the game is made from (8 hex digits). Saves name that id, so it must stay the same; Studio gives each pack its own. Leave it out and the mod picks a free one.
 - Paths are relative to the pack and may not leave it. Unknown fields are ignored, so a newer app doesn't break an older mod. A newer `format` number is refused with a message saying so.
 - Problems come back as sentences (the app shows them, the mod logs them). A pack with missing files is skipped as a whole.
 
@@ -456,6 +460,7 @@ tracks\01.wav    the audio, as the json lists it (the app converts MP3/OGG/FLAC/
 | Switch | Values | Module | Effect |
 |---|---|---|---|
 | `SLOPCAST_PROBE` | `1` | radioprobe | Turns the radio research on (not needed for the station). |
+| `SLOPCAST_META` | a chunk file (relative to `mods\slopcast\`) | radiometa | Research: loads that music chunk (`metawriter.py` output) in place of the one for our packs. |
 | `SLOPCAST_CYCLE` | n | radioprobe | F11 run = n presses of hold Left + Q, 5 s apart (default: the 9-step run) |
 | `SLOPCAST_ARGS` | `1` | radioargs | Log native args and results |
 | `SLOPCAST_ARGS_IDS` | hex ids, comma-separated | radioargs | Which natives to log (max 24) |
@@ -463,7 +468,7 @@ tracks\01.wav    the audio, as the json lists it (the app converts MP3/OGG/FLAC/
 | `SLOPCAST_WATCH` | `1` | radiowatch | Watchpoints armed by F11, for 45 s |
 | `SLOPCAST_WATCH_AT` | `+0x840:4,+0x964:4,…` | radiowatch | Watch radio owner offsets (max 4) instead |
 | `SLOPCAST_LOGO` | `1` | radiologo | Obsolete logo search |
-| `SLOPCAST_SLOT` | `<hidden station>,<logo donor station>` | radio, radioslot | Turns the station on. F11 toggles the slot. |
+| `SLOPCAST_SLOT` | `<number>,<logo donor station>` | radio, radioslot | Adds a station with the `.wav` files directly in the radio folder; its id is made from the number (8 hex digits). |
 | `SLOPCAST_WHEEL` | `1`, `0` (default), `off` | radiowheel, radioview | `1`: the station menu is a wheel. Shift+F11 writes this line. `off`: the menu is not touched at all, so there is nothing to pick |
 | `SLOPCAST_WHEEL_MOUSE` | pixels (`90`) | radiomouse | How far the mouse goes from the wheel's middle to its edge: less is quicker, more is finer |
 | `SLOPCAST_SLOT_AUTO` | `1` (default), `0` | radioslot | Auto-on 15 s after load, kept on; `0`: only F11 |
@@ -585,11 +590,11 @@ The title's file used for static analysis is VODKA's cached copy, `%APPDATA%\app
 ## Risks and caveats
 
 - **Title build**: every RVA here is for build stamp `0x6af783d4`. The station's addresses are resolved by signature (modsig `radio` group), so they follow a game update as long as the signatures still match; struct layouts are still this build's, guarded only by value checks (owner vtable in the image, donor 256x256, lock pitch, …).
-- **The hidden object we take over** (`5a9bf03c`) might be used by the game somewhere, such as a club or a scripted scene. That is unverified. While our station is selected, that content is muted too.
+- **Our stations need the game to build them** (CUSTOM-SLOTS.md). If an update breaks that, none is shown until the mod is updated; the message and the log say why.
 - **Media volume**: if the game saves settings (or crashes) while our station plays, Media may stay at 0. It is restored on station change and on DLL detach.
 - **Memory we allocate is never freed**: the grown array (a few hundred bytes per switch-on) and the texture (256 KB, once). The title might still read them, so freeing is unsafe.
 - **The research probe hooks every native call** (the LOCK detour). The station no longer needs it; keep `SLOPCAST_PROBE` out of the ini for normal play.
-- **Other mods that add stations** (ViceHook's `radioStationAdd`, ViceRadio): handled in the code and in a unit test, not tried in the game.
+- **Other mods that add stations**: ViceHook's `radioStationAdd` works beside ours (0.36.0, 2026-12-28). VISE's `station_add` (1.2.0) refuses while we have stations, since it wants exactly 141 in the owner's list (CUSTOM-SLOTS.md). ViceRadio: not tried.
 - **Story unlocks**: if the game unlocks a station while our slot is on, it may rebuild the array itself. Auto mode detects a reset array and switches back on. Untested.
 - **Experiments that write game memory**: don't save during them.
 

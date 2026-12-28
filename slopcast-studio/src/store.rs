@@ -334,7 +334,7 @@ pub fn keep(station: &Path, staging: &Path, from: &str, to: &str) -> Result<(), 
     std::fs::copy(&src, &dst).map(|_| ()).map_err(|e| format!("{} cannot be copied: {e}", src.display()))
 }
 
-/// The hidden station objects already used: by the other packs, and by
+/// The station numbers already used: by the other packs, and by
 /// the mod's ini station (`SLOPCAST_SLOT` in slopcast.ini).
 fn taken_objects(radio: &Path, except: Option<&Path>) -> Vec<u32> {
     let mut taken: Vec<u32> = radiopack::load_all(radio)
@@ -353,7 +353,7 @@ fn taken_objects(radio: &Path, except: Option<&Path>) -> Vec<u32> {
     taken
 }
 
-/// The object of `SLOPCAST_SLOT=<object>,<from>` in slopcast.ini text.
+/// The number of `SLOPCAST_SLOT=<number>,<from>` in slopcast.ini text.
 pub(crate) fn ini_slot(text: &str) -> Option<u32> {
     let line = text.lines().map(str::trim).find(|l| l.starts_with("SLOPCAST_SLOT="))?;
     let value = line.split_once('=')?.1.split(',').next()?.trim().trim_start_matches("0x");
@@ -397,8 +397,8 @@ pub fn commit(radio: &Path, staging: &Path, replaces: Option<&Path>, station: &s
         Ok(s) => s,
         Err(p) => return fail(p.join("; ")),
     };
-    // Its own hidden station object, kept from then on: adding another
-    // station never moves this one to a different object.
+    // Its own number, kept from then on: the game knows the station by it,
+    // and adding another station never changes it.
     if parsed.object().is_none() {
         match radiopack::free_object(&taken_objects(radio, replaces)) {
             Some(o) => parsed.game.object = Some(radiopack::object_text(o)),

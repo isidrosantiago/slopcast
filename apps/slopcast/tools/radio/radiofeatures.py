@@ -44,8 +44,11 @@ RADIO_NATIVES = {
     0xaf1fe2180e9df134: (0x4bf4630, "visible station count (owner+0x964)", "code"),
     0x2698153dbc2b0b9a: (0x4bf3a10, "current track TITLE label of an entity's radio: atStringHash(\"<text id>S\")", "code+log"),
     0x4561e0ba4d1ce9ca: (0x4bf39b0, "current track ARTIST label of an entity's radio: atStringHash(\"<text id>A\")", "code+log"),
-    0xf1fd815062f68265: (0x4bf66f0, "is track list <hash> unlocked on station <id>", "code+log"),
-    0x22d9b7eec3d13712: (0x4bf6d70, "unlock track list <hash> on station <id> (sets bit 0)", "code"),
+    0xf1fd815062f68265: (0x4bf66f0, "is track list <hash> held back on station <id>", "code+log"),
+    0x22d9b7eec3d13712: (0x4bf6d70, "hold back track list <hash> on station <id> (sets bit 0)", "code"),
+    0x244be52884a66c63: (0x4bfa7d0, "release track list <hash> on station <id> (state 01 -> 00, undone at manager reset)", "code"),
+    0xdb74d23e4e9a5483: (0x4bfa780, "switch news bulletin <track hash> on (story bulletins join the play-first ring)", "code"),
+    0xb678156c2721af31: (0x4bf6d20, "switch news bulletin <track hash> off (and drop it from the ring)", "code"),
     0x2383ce86e9d52467: (0x37589b0, "label string object from (hint, label hash): what UI text is made from", "code (VODKA shopnames.rs)"),
     0x36d40bf6d8ea1b16: (0x3e85a60, "GET_HASH_KEY (atStringHash of a script string)", "code"),
 }

@@ -18,7 +18,7 @@
 //!   of the station being fed gets our next 20 ms from [`RING`], a muted
 //!   one (or a fed one of another of our stations) gets silence, then the
 //!   step goes on as the game's. Only atomics and the decoder's own output
-//!   buffer; an empty ring gives silence, never the hidden station's song;
+//!   buffer; an empty ring gives silence, never the title's track;
 //! * a feeder thread ([`feeder`]) decodes the station's songs (WAV, any
 //!   rate, to 48 kHz stereo, with the station's volume and each song's
 //!   gain, brought to the game's stations' loudness and limited:
