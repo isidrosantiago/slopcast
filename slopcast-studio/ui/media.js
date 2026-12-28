@@ -71,7 +71,8 @@ function id3Text(d) {
   return new TextDecoder(le ? "utf-16le" : "utf-16be").decode(body.subarray(2));
 }
 
-/** Vorbis comments (FLAC, Ogg Vorbis, Opus): "TITLE=...", "ARTIST=...". */
+/** Vorbis comments (FLAC, Ogg Vorbis, Opus): "TITLE=...", "ARTIST=...", and
+ *  a FLAC file's speakers when they are not the usual ones. */
 function comments(b, at) {
   const dv = new DataView(b.buffer, b.byteOffset);
   const vendor = dv.getUint32(at, true);
@@ -87,6 +88,7 @@ function comments(b, at) {
     const key = text.slice(0, eq).toUpperCase(), value = text.slice(eq + 1);
     if (key === "TITLE" && !out.title) out.title = value;
     if (key === "ARTIST" && !out.artist) out.artist = value;
+    if (key === "WAVEFORMATEXTENSIBLE_CHANNEL_MASK") out.speakers = Number(value) || 0;
   }
   return out;
 }
@@ -153,27 +155,164 @@ export async function decode(bytes) {
   return await ctx.decodeAudioData(bytes.slice(0));
 }
 
-/** What goes to the left and the right of each channel past the front two, by
- *  how many channels there are, in the order the browser gives them. The centre
- *  goes to both sides and the surrounds to their own, 3 dB down; the bass
- *  channel (LFE) is left out, as is usual. */
-const H = Math.SQRT1_2;
-const BOTH = [H, H], LEFT = [H, 0], RIGHT = [0, H], NONE = [0, 0];
-const SURROUND = {
-  3: [BOTH],
-  4: [LEFT, RIGHT],
-  5: [BOTH, LEFT, RIGHT],
-  6: [BOTH, NONE, LEFT, RIGHT],
-  7: [BOTH, NONE, [0.5, 0.5], LEFT, RIGHT],
-  8: [BOTH, NONE, LEFT, RIGHT, LEFT, RIGHT],
+/** The speakers a channel can be for, as bits, in the order the browser gives
+ *  the channels (it is WAV's own numbering). */
+const FL = 0x1, FR = 0x2, FC = 0x4, LFE = 0x8, BL = 0x10, BR = 0x20, FLC = 0x40, FRC = 0x80, BC = 0x100, SL = 0x200, SR = 0x400;
+
+/** The speakers of a song that does not say, by how many channels it has. */
+const USUAL = {
+  4: FL | FR | BL | BR,
+  5: FL | FR | FC | BL | BR,
+  6: FL | FR | FC | LFE | BL | BR,
+  7: FL | FR | FC | LFE | BC | SL | SR,
+  8: FL | FR | FC | LFE | BL | BR | SL | SR,
 };
+
+/** What of each speaker goes to the left and to the right: the centre to both
+ *  and the surrounds to their own side, 3 dB down. The bass channel (LFE) is
+ *  left out, as is usual. */
+const H = Math.SQRT1_2;
+const SIDES = new Map([
+  [FL, [1, 0]], [FR, [0, 1]], [FC, [H, H]], [LFE, [0, 0]], [BL, [H, 0]], [BR, [0, H]],
+  [FLC, [H, 0]], [FRC, [0, H]], [BC, [0.5, 0.5]], [SL, [H, 0]], [SR, [0, H]],
+]);
+
+/** The speakers a song's file names, as bits, or 0 when it does not say. The
+ *  browser only tells how many channels there are, and four can be two at the
+ *  back or a centre and one at the back. (Ogg and Opus allow one way only.) */
+export function speakers(bytes) {
+  const b = new Uint8Array(bytes);
+  try {
+    if (ascii(b, 0, 4) === "RIFF") return wavSpeakers(b);
+    if (ascii(b, 0, 4) === "fLaC") return flac(b).speakers || 0;
+    if (ascii(b, 4, 8) === "ftyp") return mp4Speakers(b);
+    if (b[0] === 0xff && (b[1] & 0xf6) === 0xf0) return adtsSpeakers(b);
+  } catch {
+    // A header cut short or not as expected: as if it did not say.
+  }
+  return 0;
+}
+
+function wavSpeakers(b) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.length);
+  for (let at = 12; at + 8 <= b.length;) {
+    const size = dv.getUint32(at + 4, true);
+    if (ascii(b, at, at + 4) === "fmt ") return size >= 40 && dv.getUint16(at + 8, true) === 0xfffe ? dv.getUint32(at + 28, true) : 0;
+    at += 8 + size + (size & 1);
+  }
+  return 0;
+}
+
+/** What is in each MP4 box called `name` between two places. */
+function* boxes(b, from, to, name) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.length);
+  for (let at = from; at + 8 <= to;) {
+    let size = dv.getUint32(at), head = 8;
+    if (size === 1) [size, head] = [Number(dv.getBigUint64(at + 8)), 16];
+    if (size === 0) size = to - at;
+    if (size < head) return;
+    if (ascii(b, at + 4, at + 8) === name) yield [at + head, Math.min(at + size, to)];
+    at += size;
+  }
+}
+
+function mp4Speakers(b) {
+  let found = [[0, b.length]];
+  for (const name of ["moov", "trak", "mdia", "minf", "stbl", "stsd"]) found = found.flatMap(([from, to]) => [...boxes(b, from, to, name)]);
+  for (const [from, to] of found) {
+    const i = ascii(b, from, to).indexOf("esds");
+    if (i < 0) continue;
+    // Descriptors, one in the other: the stream (3), its decoder (4), and
+    // what the decoder is told (5).
+    let at = from + i + 8;
+    for (const [tag, skip] of [[3, 3], [4, 13], [5, 0]]) {
+      if (b[at++] !== tag) return 0;
+      while (b[at++] & 0x80);
+      at += skip;
+    }
+    return aacSpeakers(bitsOf(b, at));
+  }
+  return 0;
+}
+
+/** Reads `n` bits at a time, from a byte on. */
+function bitsOf(b, byte) {
+  let at = byte * 8;
+  return (n) => {
+    let v = 0;
+    for (; n > 0; n--, at++) {
+      if (at >> 3 >= b.length) throw new RangeError("the header ends early");
+      v = v * 2 + ((b[at >> 3] >> (7 - (at & 7))) & 1);
+    }
+    return v;
+  };
+}
+
+/** From AAC's AudioSpecificConfig. */
+function aacSpeakers(bits) {
+  const kind = () => { const k = bits(5); return k === 31 ? 32 + bits(6) : k; };
+  const rate = () => { if (bits(4) === 15) bits(24); };
+  const first = kind();
+  rate();
+  const config = bits(4);
+  if (first === 5 || first === 29) { rate(); kind(); }
+  if (config) return config === 4 ? FL | FR | FC | BC : 0;
+  bits(1);
+  if (bits(1)) bits(14);
+  bits(1);
+  return aacElements(bits);
+}
+
+/** From the header of a bare AAC file's first frame. */
+function adtsSpeakers(b) {
+  const config = ((b[2] & 1) << 2) | (b[3] >> 6);
+  if (config) return config === 4 ? FL | FR | FC | BC : 0;
+  const bits = bitsOf(b, b[1] & 1 ? 7 : 9);
+  return bits(3) === 5 ? aacElements(bits) : 0;
+}
+
+/** From AAC's own list of channels (program_config_element): singles and pairs
+ *  at the front, the sides and the back, and the bass. */
+function aacElements(bits) {
+  bits(10);
+  const [front, side, back, bass] = [bits(4), bits(4), bits(4), bits(2)];
+  bits(7);
+  if (bits(1)) bits(4);
+  if (bits(1)) bits(4);
+  if (bits(1)) bits(3);
+  let mask = 0;
+  const add = (n, single, ...pairs) => {
+    for (let i = 0; i < n; i++) {
+      const bit = bits(1) ? pairs.shift() : single;
+      // One too many for the place: no telling which speaker it is.
+      if (!bit || mask & bit) throw new RangeError("not a layout we know");
+      mask |= bit;
+      bits(4);
+    }
+  };
+  add(front, FC, FL | FR, FLC | FRC);
+  add(side, 0, SL | SR);
+  add(back, BC, BL | BR);
+  return bass ? mask | LFE : mask;
+}
+
+/** What of each channel goes to the left and to the right. */
+function shares(channels, named) {
+  // Three: whatever the third is, a centre or the bass, both sides get it.
+  if (channels === 3) return [[1, 0], [0, 1], [H, H]];
+  for (const mask of [named, USUAL[channels]]) {
+    const each = [...SIDES.keys()].filter((bit) => mask & bit);
+    if (each.length === channels && each[0] === FL && each[1] === FR) return each.map((bit) => SIDES.get(bit));
+  }
+  return [[1, 0], [0, 1]];
+}
 
 /** Mixes a surround song down into its own front two channels, turned down as
  *  a whole when the sum would clip. */
-function toStereo(audio, left, right) {
-  const extra = (SURROUND[audio.numberOfChannels] ?? [])
-    .map(([l, r], i) => ({ l, r, from: audio.getChannelData(i + 2) }))
-    .filter(({ l, r }) => l || r);
+function toStereo(audio, named, left, right) {
+  const extra = shares(audio.numberOfChannels, named)
+    .map(([l, r], i) => ({ l, r, from: audio.getChannelData(i) }))
+    .filter(({ l, r }, i) => i > 1 && (l || r));
   let peak = 1;
   for (let i = 0; i < left.length; i++) {
     let a = left[i], b = right[i];
@@ -193,12 +332,18 @@ function toStereo(audio, left, right) {
   }
 }
 
-/** `audio` as a 16-bit stereo WAV file (a surround song is mixed down in place). */
-export function wav(audio) {
+/** A song file's bytes as a 16-bit stereo WAV file at RATE. */
+export async function toWav(bytes) {
+  return wav(await decode(bytes), speakers(bytes));
+}
+
+/** `audio` as a 16-bit stereo WAV file (a surround song is mixed down in
+ *  place). `named`: the speakers its file names, from `speakers`. */
+export function wav(audio, named = 0) {
   const frames = audio.length, channels = 2;
   const left = audio.getChannelData(0);
   const right = audio.numberOfChannels > 1 ? audio.getChannelData(1) : left;
-  if (audio.numberOfChannels > 2) toStereo(audio, left, right);
+  if (audio.numberOfChannels > 2) toStereo(audio, named, left, right);
   const data = frames * channels * 2;
   const out = new ArrayBuffer(44 + data);
   const v = new DataView(out);
