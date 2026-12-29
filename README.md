@@ -92,6 +92,8 @@ cargo tauri build
 
 This gives `slopcast-studio/target/release/slopcast-studio.exe` and the setup, `slopcast-studio/target/release/bundle/nsis/Slopcast Studio_<version>_x64-setup.exe`. `cargo build --release` there builds Studio alone, without the setup.
 
+The tests are `cargo test` here and in `slopcast-studio`, and `node --test slopcast-studio/tests/media.test.mjs` for how Studio mixes surround songs down (Node 22 or newer).
+
 ### Updates
 
 Studio looks for a newer version when it opens, using `latest.json` on the latest GitHub release, and offers to install it. Before it runs the new setup, it checks the setup's signature against the public key in `slopcast-studio/tauri.conf.json` (`plugins > updater > pubkey`). If that key is empty, the build doesn't look for updates.
@@ -107,7 +109,7 @@ Put the contents of `slopcast.key.pub` in `pubkey`. Keep `slopcast.key` and its 
 ## Make a release
 
 1. Set the version in `Cargo.toml` (`workspace.package`), `slopcast-studio/Cargo.toml` and `slopcast-studio/tauri.conf.json`.
-2. Build with `./release-build.ps1 -Setup` and the signing key set (see [Updates](#updates)). It builds the mod, then Studio and its setup, and leaves your Windows account's name out of them.
+2. Run the tests (see [Build](#build)), then build with `./release-build.ps1 -Setup` and the signing key set (see [Updates](#updates)). It builds the mod, then Studio and its setup, and leaves your Windows account's name out of them.
 3. Rename the setup to `Slopcast-Studio-Setup-<version>.exe`, and zip `slopcast-setup.exe`, `slopcast.dll`, `README.md` and `LICENSE` as `slopcast-setup-v<version>.zip`.
 4. In `slopcast-studio`, write the updater's file: `./latest-json.ps1 -Version <version> -NotesFile <notes>`.
 5. Tag and publish: `git tag -a v<version> -m "Slopcast v<version>"`, `git push origin v<version>`, then `gh release create v<version> <setup> <zip> latest.json --title "Slopcast v<version>" --notes-file <notes>`. Installed copies of Studio offer the update once the release is published (not as a draft or prerelease).

@@ -1,5 +1,5 @@
 // Slopcast Studio's window: the station library, the station page, settings, and saving.
-import { readTags, decode, wav, logo, clock, songLength, LONG } from "./media.js";
+import { readTags, decode, toWav, logo, clock, songLength, LONG } from "./media.js";
 import { sleeveFor, drawSleeve, accentOf, APP_ACCENT } from "./sleeve.js";
 
 const { invoke, Channel } = window.__TAURI__.core;
@@ -793,7 +793,7 @@ async function save() {
       $("save").textContent = `Saving ${i + 1}/${current.tracks.length}`;
       if (t.src === "existing") await invoke("keep_file", { token, from: t.file, to: file });
       else if (t.long) await sendLong(token, file, t, `song ${i + 1} of ${current.tracks.length}`);
-      else await send(token, file, wav(await decode(await t.blob.arrayBuffer())));
+      else await send(token, file, await toWav(await t.blob.arrayBuffer()));
       const entry = { file, title: t.title.trim(), artist: t.artist.trim(), seconds: Math.round(t.seconds * 100) / 100 };
       // A kept song's loudness stays; new songs are measured when it saves.
       if (t.src === "existing" && typeof t.lufs === "number") entry.lufs = t.lufs;
@@ -856,7 +856,7 @@ async function sendLong(token, to, t, which) {
       const hint = /cannot convert/.test(e) ? ". Turn it into an MP3 and add that instead." : ".";
       throw `${t.blob.name}: ${e}${hint}`;
     }
-    await send(token, to, wav(await decode(await t.blob.arrayBuffer())));
+    await send(token, to, await toWav(await t.blob.arrayBuffer()));
   }
 }
 
