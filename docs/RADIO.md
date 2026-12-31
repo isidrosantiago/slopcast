@@ -301,7 +301,7 @@ All 24 logos are **256x256, 1 level, BC1 (format 71) or BC7 (format 98)**, in mi
 
 - Up to 1.5.2 the index entry was the only way in, and the mod did nothing, without a word in the log, while the index was off. In both full failing logs the textures are made but no key is ever added, for as long as the log goes on (42 minutes in one).
 - **What turns the index off [code]:** the title clears `title+0x929df18` when it loads a texture pack (`.ttpf`, marked `ETPF`: `title+0x3bdd340`) or a list of duplicates (`EDUP`: `title+0x1acd830`). The rebuild (`title+0x5589860`) turns it on again, but only runs from one startup step (`title+0x1da5270`) and when packs are taken away (`title+0x3bdd9f0`). With it off, `tex_find` searches every pack in turn; the game's own logos are fine.
-- **Who does it [likely, not tested]:** a mod with a texture pack of its own that loads after that step. Both failing setups have Wardrobe Studio (now Leonida Outfitters), which ships two.
+- **Who does it [seen live]:** a mod with texture packs of its own that load after that step. Leonida Outfitters 2.3.3 (formerly Wardrobe Studio), which both failing setups have, ships two. With it, the title has 57 packs and the index is on; 9 s later it has 59 and the index is off, and it stays off until the game closes. Nothing is wrong with that mod: any add-on pack with a `.ttpf` can do this.
 - **The fix:** `tex_find` is detoured, and looks our made-up keys up as the template's, as the logo request already does. No index entry is needed or made. The entries stay as the fallback for when the lookup cannot be detoured. The log says whether the index is on.
 - **To test it without such a mod:** `tools/radio/indexoff.py --set off` in the running game, then open the radio menu.
 
@@ -572,6 +572,7 @@ The title's file used for static analysis is VODKA's cached copy, `%APPDATA%\app
 | 36 | VISE 0.9.8 | **1.2.0: stations and sound, no pictures. With chaining: pictures too.** Song titles were fine in both. |
 | 37 | The new message | On, Off and switching windows work. The failure message was only seen in a drawing. |
 | 38 | The texture index switched off (`indexoff.py`), `tex_find` detoured (2026-12-30) | **All 3 of our pictures show**, also after switching tabs, in two runs; the base stations keep theirs. |
+| 39 | Leonida Outfitters 2.3.3 with 1.5.2, then with `tex_find` detoured (2026-12-30) | The mod's two packs turn the index off. **1.5.2: our 3 pictures missing, as reported. With the detour: all 3 show.** |
 
 ---
 
