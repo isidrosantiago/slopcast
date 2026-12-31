@@ -15,11 +15,15 @@
 //!   itself wraps its textures (`image_make`);
 //! * the menu only asks for a logo whose key the title's texture lookup
 //!   knows (run 20: made-up keys never reached `image_from_key`; the
-//!   menu's own check refused them). So each made-up key is added to the
-//!   lookup's hashed index ([`TEX_INDEX_BUCKETS`]), pointing at the
-//!   template logo's texture: the check passes, and the hook then draws the
-//!   station's own texture. The entry is put back if the title rebuilds
-//!   the index ([`ALIAS_EVERY_MS`]);
+//!   menu's own check refused them). So the lookup itself is detoured
+//!   ([`tex_find`]): a made-up key is looked up as the template logo's, the
+//!   check passes, and the hook then draws the station's own texture;
+//! * if the lookup cannot be detoured, each made-up key is added to its
+//!   hashed index ([`TEX_INDEX_BUCKETS`]) instead, pointing at the template
+//!   logo's texture, and put back if the title rebuilds the index
+//!   ([`INDEX_EVERY_MS`]). This was the only way until 1.5.2, and does
+//!   nothing while the index is off: the title turns it off when it loads
+//!   another texture pack (a mod's `.ttpf`), and looks keys up without it;
 //! * while a station's texture is not made, its key is drawn as the
 //!   fallback of `SLOPCAST_LOGO_SWAP=<template>,<fallback>`, if set;
 //! * with the probe on, every call is counted by key into
@@ -30,7 +34,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::addr::Addr;
@@ -47,6 +51,8 @@ const OWNER_GLOBAL: Addr = crate::radioslot::OWNER_GLOBAL;
 /// +0x38 (16 bytes: u16 width, u16 height, ... +7 format, +8 tiling,
 /// +0xA u16 levels).
 pub(crate) const TEX_FIND: Addr = Addr(0x4f6_6960);
+/// `push rsi; sub rsp, 0x20`: the five bytes a detour displaces.
+const TEX_FIND_ENTRY: [u8; 5] = [0x56, 0x48, 0x83, 0xec, 0x20];
 pub(crate) const TEX_SLOTS: Addr = Addr(0x9c3_e108);
 /// `tex_create(0, &desc, 2, 2, 0, bind, 1, &zero16, 0, 0) -> texture`,
 /// `tex_lock(&block)` (block +0x30 texture, +0x38 level, +0x3C mode 2 =
@@ -65,8 +71,8 @@ pub(crate) const TEX_INDEX_ON: Addr = Addr(0x929_df18);
 pub(crate) const TEX_INDEX_COUNTS: Addr = Addr(0x929_df20);
 pub(crate) const TEX_INDEX_BUCKETS: Addr = Addr(0x929_ff30);
 const INDEX_KEY: u64 = (1 << 41) - 1;
-/// How often the index is checked for our entries.
-const ALIAS_EVERY_MS: u64 = 3000;
+/// How often the index is looked at (its state, and our entries in it).
+const INDEX_EVERY_MS: u64 = 3000;
 /// R8G8B8A8_UNORM.
 const FORMAT_RGBA8: u8 = 28;
 /// Failed attempts to make one texture before giving up on it (waiting for
@@ -141,16 +147,32 @@ const LOGO_REQUEST_ENTRY: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0
 static ORIGINAL_REQUEST: AtomicUsize = AtomicUsize::new(0);
 static REQUESTS_REMAPPED: AtomicU64 = AtomicU64::new(0);
 
+/// The key the title is to look up or request for `key`: the template's for
+/// one of ours made up, if there is a template; any other as it is.
+fn title_key(key: u64, template: u64) -> u64 {
+    if template != 0 && crate::radio::is_made_up(key) { template } else { key }
+}
+
+static ORIGINAL_FIND: AtomicUsize = AtomicUsize::new(0);
+/// The lookup is detoured: our keys need no entry in its index.
+static FIND_HOOKED: AtomicBool = AtomicBool::new(false);
+
+/// In place of `tex_find(key)`, which the title calls on many threads: one
+/// of our keys finds the template's texture, with the index on or off.
+extern "C" fn tex_find(key: u64) -> usize {
+    // SAFETY: the function as it was (the detour's trampoline).
+    let original: extern "C" fn(u64) -> usize = unsafe { std::mem::transmute(ORIGINAL_FIND.load(Ordering::Acquire)) };
+    original(title_key(key, SWAP_FROM.load(Ordering::Relaxed)))
+}
+
 /// In place of `request(key, flags)` (the other two argument registers
 /// passed on as they came).
 extern "C" fn logo_request(key: u64, flags: u64, a3: u64, a4: u64) -> usize {
-    let template = SWAP_FROM.load(Ordering::Relaxed);
-    let key = if template != 0 && crate::radio::is_made_up(key) {
+    let asked = key;
+    let key = title_key(asked, SWAP_FROM.load(Ordering::Relaxed));
+    if key != asked {
         REQUESTS_REMAPPED.fetch_add(1, Ordering::Relaxed);
-        template
-    } else {
-        key
-    };
+    }
     // SAFETY: the function as it was (the detour's trampoline).
     let original: extern "C" fn(u64, u64, u64, u64) -> usize = unsafe { std::mem::transmute(ORIGINAL_REQUEST.load(Ordering::Acquire)) };
     original(key, flags, a3, a4)
@@ -239,7 +261,7 @@ fn writable(at: usize, len: usize) -> bool {
 /// looks again every two seconds, for as long as it takes; a failure is
 /// tried again at most [`ATTEMPTS_MAX`] times.
 pub fn tick(image: usize) {
-    if !crate::radio::ready() || IMAGE.load(Ordering::Relaxed) == 0 {
+    if !crate::radio::ready() || IMAGE.load(Ordering::Acquire) == 0 {
         return;
     }
     let Some(logos) = LOGOS.get() else { return };
@@ -249,9 +271,12 @@ pub fn tick(image: usize) {
         0 => stations(image).first().map_or(0, |&(k, _)| k),
         k => k,
     };
-    if now >= NEXT_ALIAS_MS.load(Ordering::Relaxed) {
-        NEXT_ALIAS_MS.store(now + ALIAS_EVERY_MS, Ordering::Relaxed);
-        aliases(image, logos, template);
+    if now >= NEXT_INDEX_MS.load(Ordering::Relaxed) {
+        NEXT_INDEX_MS.store(now + INDEX_EVERY_MS, Ordering::Relaxed);
+        let hooked = FIND_HOOKED.load(Ordering::Relaxed);
+        if index_on(image, hooked) && !hooked {
+            aliases(image, logos, template);
+        }
     }
     let Some(logo) = logos.iter().find(|l| l.texture.load(Ordering::Relaxed) == 0 && l.attempts.load(Ordering::Relaxed) < ATTEMPTS_MAX) else { return };
     if now < NEXT_TRY_MS.load(Ordering::Relaxed) {
@@ -279,7 +304,23 @@ pub fn tick(image: usize) {
     }
 }
 
-static NEXT_ALIAS_MS: AtomicU64 = AtomicU64::new(0);
+static NEXT_INDEX_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the title's texture index is on; said in the log when it
+/// changes (`hooked`: our logos do not need it).
+fn index_on(image: usize, hooked: bool) -> bool {
+    /// 0 before the first look, then 1 for off and 2 for on.
+    static SAID: AtomicU32 = AtomicU32::new(0);
+    let on = read::<1>(image + TEX_INDEX_ON) == Some([1]);
+    if SAID.swap(1 + u32::from(on), Ordering::Relaxed) != 1 + u32::from(on) {
+        match (on, hooked) {
+            (true, _) => tracing::info!("radio logo: the title's texture index is on"),
+            (false, true) => tracing::info!("radio logo: the title's texture index is off (another mod's texture pack does that); our logos do not need it"),
+            (false, false) => tracing::warn!("radio logo: the title's texture index is off (another mod's texture pack does that): our stations' logos cannot be added to it and will not show"),
+        }
+    }
+    on
+}
 
 /// Where a key's bucket keeps its entry count and its entries' pointer.
 fn bucket(image: usize, key: u64) -> (usize, usize) {
@@ -334,7 +375,8 @@ fn index_add(image: usize, key: u64, like: u64) -> Result<u16, String> {
     Ok(n + 1)
 }
 
-/// Puts each made-up key in the index (once, and again after a rebuild).
+/// Puts each made-up key in the index, which is on (once, and again after a
+/// rebuild). Only while the lookup is not detoured.
 ///
 /// The entry names the texture of a base station the menu shows (the
 /// first of the name/logo array that is neither ours nor the template or
@@ -344,9 +386,6 @@ fn index_add(image: usize, key: u64, like: u64) -> Result<u16, String> {
 /// unloaded when the player switches tab and never loaded again (run 25:
 /// our logo vanished after Vehicle / On Demand and back).
 fn aliases(image: usize, logos: &[Logo], template: u64) {
-    if read::<1>(image + TEX_INDEX_ON) != Some([1]) {
-        return;
-    }
     // Run 28: pointing at a shown station's logo (AfroBank FM) made THAT
     // logo vanish too after a tab switch: releasing our key releases the
     // shared texture. So the target is the template (a logo the menu never
@@ -506,7 +545,6 @@ pub fn install(image: usize, dir: &Path) {
         .map(|(station, s)| Logo { key: s.key, station, texture: AtomicUsize::new(0), attempts: AtomicU32::new(0) })
         .collect();
     let _ = LOGOS.set(logos);
-    IMAGE.store(image, Ordering::Relaxed);
     let at = image + IMAGE_FROM_KEY;
     // SAFETY: the start of a title function, its first bytes checked above
     // (no relative operand); the hook has its four-argument signature.
@@ -514,6 +552,22 @@ pub fn install(image: usize, dir: &Path) {
         tracing::warn!("radio logo hook: not detoured: {e}; off");
         return;
     }
+    let at = image + TEX_FIND;
+    if SWAP_FROM.load(Ordering::Relaxed) == 0 {
+        tracing::warn!("radio logo hook: no template key (SLOPCAST_LOGO_SWAP): our logo keys go in the texture index");
+    } else if !crate::detour::starts_as(at, &TEX_FIND_ENTRY) {
+        tracing::warn!("radio logo hook: the texture lookup at title+{TEX_FIND:#x} does not start as expected; our logo keys go in the texture index");
+    // SAFETY: the start of a title function, its first bytes checked (a push
+    // and a `sub rsp`, nothing relative); the hook has its signature.
+    } else if let Err(e) = unsafe { crate::detour::detour_found(at, at + 0x30, tex_find as *const () as usize, &ORIGINAL_FIND) } {
+        tracing::warn!("radio logo hook: the texture lookup not detoured: {e}; our logo keys go in the texture index");
+    } else {
+        FIND_HOOKED.store(true, Ordering::Relaxed);
+        tracing::info!("radio logo hook: our logo keys are looked up as the template's");
+    }
+    // From here [`tick`] works, on another thread: it must know by now
+    // whether the lookup is detoured.
+    IMAGE.store(image, Ordering::Release);
     // The per-key call log is research output: only with the probe on.
     if !crate::radioprobe::wanted() {
         let at = image + LOGO_REQUEST;
@@ -568,6 +622,15 @@ mod tests {
         assert_eq!(parse_swap("4565e7460cd71e92, 0x718dc4e912037335"), Some((0x4565_e746_0cd7_1e92, 0x718d_c4e9_1203_7335)));
         assert_eq!(parse_swap("4565e7460cd71e92"), None);
         assert_eq!(parse_swap("0,1"), None);
+    }
+
+    #[test]
+    fn only_made_up_keys_become_the_templates() {
+        let (ours, base, template) = (crate::radio::made_up_key(0x1f51_2c01), 0x718d_c4e9_1203_7335, 0x4565_e746_0cd7_1e92);
+        assert_eq!(title_key(ours, template), template);
+        assert_eq!(title_key(base, template), base);
+        assert_eq!(title_key(template, template), template);
+        assert_eq!(title_key(ours, 0), ours, "no template: left as it is");
     }
 
     #[test]

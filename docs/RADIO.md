@@ -268,7 +268,7 @@ The logo key is a **64-bit texture name hash** for the title's streamed ("mip") 
 
 Resolving a key to its texture:
 
-1. `title+0x4f66960(key)` (VODKA-patched; call it, don't detour it) → `title+0x4f66ac0`.
+1. `title+0x4f66960(key)` → `title+0x4f66ac0`. (An earlier note said VODKA patches it; no patch of it was found in VODKA's source or its cached copy, 2026-12-30. The mod detours it, see below.)
 2. That checks optional alias tables, then binary-searches `g_tex_mip_files` (`title+0x929cf20`, count `title+0x929cf18`). Each file has sorted u64 keys at +0x10, a count at +0x20, and 8-byte texinfos at +0.
 3. The texinfo `+6` is a **u16 slot**. `g_tex_mip_slots` is the pointer at `title+0x9c3e108`, with 16-byte slots: +0 texture, +12 levels requested, +14 levels resident.
 4. The texture's description is at **`+0x38`**: u16 width, u16 height, … +7 format, +8 tiling, +0xA u16 levels. `+0x18` is VODKA's mip handle (bit 62).
@@ -296,6 +296,14 @@ All 24 logos are **256x256, 1 level, BC1 (format 71) or BC7 (format 98)**, in mi
   - Live: the donor's entry → file 0, texinfo #2681 → slot 1179, matching the hook's log. Buckets hold 56–127 entries, 374535 in all.
 - **Live test (passed):** a copy of one bucket with an extra entry (our key's bits, the donor's file/texinfo bits), then pointer and count swapped. **Test 1 Red's logo appeared**; restored afterwards.
 - In the mod: the logo hook adds every made-up key this way (title's allocator, pointer first, then count), checks every 3 s, and adds them again after a rebuild (some title code clears the on byte, likely while rebuilding). The three globals are in modsig's `radio` group.
+
+### Logos missing while the index is off (issue #15; 2026-12-30)
+
+- Up to 1.5.2 the index entry was the only way in, and the mod did nothing, without a word in the log, while the index was off. In both full failing logs the textures are made but no key is ever added, for as long as the log goes on (42 minutes in one).
+- **What turns the index off [code]:** the title clears `title+0x929df18` when it loads a texture pack (`.ttpf`, marked `ETPF`: `title+0x3bdd340`) or a list of duplicates (`EDUP`: `title+0x1acd830`). The rebuild (`title+0x5589860`) turns it on again, but only runs from one startup step (`title+0x1da5270`) and when packs are taken away (`title+0x3bdd9f0`). With it off, `tex_find` searches every pack in turn; the game's own logos are fine.
+- **Who does it [likely, not tested]:** a mod with a texture pack of its own that loads after that step. Both failing setups have Wardrobe Studio (now Leonida Outfitters), which ships two.
+- **The fix:** `tex_find` is detoured, and looks our made-up keys up as the template's, as the logo request already does. No index entry is needed or made. The entries stay as the fallback for when the lookup cannot be detoured. The log says whether the index is on.
+- **To test it without such a mod:** `tools/radio/indexoff.py --set off` in the running game, then open the radio menu.
 
 ### The menu's text: station name, song title and artist (runs 21-24)
 
@@ -563,6 +571,7 @@ The title's file used for static analysis is VODKA's cached copy, `%APPDATA%\app
 | 35 | ViceHook 0.31.0 | All work, with F11 and two save reloads. Each reload rebuilt the texture index, and our logo keys went back in within 3 s; the station array stayed ours. |
 | 36 | VISE 0.9.8 | **1.2.0: stations and sound, no pictures. With chaining: pictures too.** Song titles were fine in both. |
 | 37 | The new message | On, Off and switching windows work. The failure message was only seen in a drawing. |
+| 38 | The texture index switched off (`indexoff.py`), `tex_find` detoured (2026-12-30) | **All 3 of our pictures show**, also after switching tabs, in two runs; the base stations keep theirs. |
 
 ---
 
